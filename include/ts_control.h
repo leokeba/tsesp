@@ -33,6 +33,7 @@ typedef struct {
     const char    *auth_key;      // NULL asks for an interactive login URL
     const char    *followup;      // set to the previous AuthURL when re-polling
     int            ephemeral;
+    int            logout;        // expire this node key now
 } ts_register_req;
 
 typedef struct {
@@ -45,6 +46,25 @@ typedef struct {
     int  http_status;
 } ts_register_resp;
 
+// The pieces of a register request, for a caller that drives ts_ctl itself.
+// ts_register_body writes the JSON body and returns its length, or -1 if
+// `cap` is too small. The parser takes the response body as it arrives;
+// finish returns 0 for a 200 with a whole JSON body, -10 for another status
+// and -11 for a body that did not parse, and fills `error` from the raw
+// body when the server answered in plain text.
+typedef struct {
+    ts_register_resp *r;
+    json_stream       js;
+    char              raw[192];
+    size_t            raw_len;
+    int               json_failed;
+} ts_register_parser;
+
+int  ts_register_body(const ts_register_req *req, char *body, size_t cap);
+void ts_register_parser_init(ts_register_parser *p, ts_register_resp *resp);
+void ts_register_parser_feed(ts_register_parser *p, const uint8_t *data, size_t len);
+int  ts_register_parser_finish(ts_register_parser *p, int http_status);
+
 // POSTs /machine/register. Without an auth key the server answers with an
 // AuthURL and creates nothing until a human visits it; call again with
 // `followup` set to that URL to block until they do.
@@ -52,6 +72,7 @@ int ts_control_register(ts_control *tc, const ts_register_req *req,
                         ts_register_resp *resp);
 
 #define TS_MAX_SELF_ENDPOINTS 4
+#define TS_MAX_ADVERTISED_ROUTES 4
 
 typedef struct {
     const uint8_t *node_pub;    // 32 bytes
@@ -76,9 +97,13 @@ typedef struct {
     int            working_udp;
     // Networks this device offers to route for, as "192.168.1.0/24". A peer
     // can only use them once they are approved in the admin console.
-    const char    *routes[2];
+    const char    *routes[TS_MAX_ADVERTISED_ROUTES];
     int            nroutes;
 } ts_map_req;
+
+// The JSON body of a map request, honouring req->stream and req->omit_peers.
+// Returns its length, or -1 if `cap` is too small.
+int ts_map_body(const ts_map_req *req, char *body, size_t cap);
 
 // POSTs /machine/map and streams the response through `parser`. With
 // stream = 0 the server sends one netmap and closes; with stream = 1 it holds

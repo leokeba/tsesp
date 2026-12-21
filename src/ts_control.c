@@ -117,17 +117,9 @@ static void json_escape(char *out, size_t cap, const char *in) {
 // The control server answers errors with plain text, not JSON, so parsing
 // must never abort the request - we keep the head of the body verbatim and
 // let the status code decide how to read it.
-typedef struct {
-    ts_register_resp *r;
-    json_stream      *js;
-    char              raw[192];
-    size_t            raw_len;
-    int               json_failed;
-} reg_ctx;
-
 static void reg_on_value(void *ctx, const char *path, const char *v, size_t len,
                          json_type type, int truncated) {
-    ts_register_resp *r = ((reg_ctx *)ctx)->r;
+    ts_register_resp *r = ((ts_register_parser *)ctx)->r;
     (void)truncated;
 
     if (strcmp(path, "AuthURL") == 0 && type == JSON_STRING)
@@ -144,36 +136,51 @@ static void reg_on_value(void *ctx, const char *path, const char *v, size_t len,
         r->node_key_expired = (type == JSON_TRUE);
 }
 
-static int reg_on_data(void *ctx, const uint8_t *data, size_t len) {
-    reg_ctx *rc = (reg_ctx *)ctx;
-    size_t room = sizeof(rc->raw) - 1 - rc->raw_len;
+void ts_register_parser_init(ts_register_parser *p, ts_register_resp *resp) {
+    json_stream_cbs cbs;
+    memset(p, 0, sizeof(*p));
+    memset(resp, 0, sizeof(*resp));
+    p->r = resp;
+    cbs.on_value = reg_on_value;
+    cbs.on_enter = NULL;
+    cbs.on_leave = NULL;
+    cbs.ctx = p;
+    json_stream_init(&p->js, &cbs);
+}
+
+void ts_register_parser_feed(ts_register_parser *p, const uint8_t *data, size_t len) {
+    size_t room = sizeof(p->raw) - 1 - p->raw_len;
 
     if (room > 0) {
         size_t take = len < room ? len : room;
-        memcpy(rc->raw + rc->raw_len, data, take);
-        rc->raw_len += take;
-        rc->raw[rc->raw_len] = '\0';
+        memcpy(p->raw + p->raw_len, data, take);
+        p->raw_len += take;
+        p->raw[p->raw_len] = '\0';
     }
-    if (!rc->json_failed && json_stream_feed(rc->js, data, len) != 0)
-        rc->json_failed = 1;
-    return 0;      // always keep reading
+    if (!p->json_failed && json_stream_feed(&p->js, data, len) != 0)
+        p->json_failed = 1;
 }
 
-int ts_control_register(ts_control *tc, const ts_register_req *req,
-                        ts_register_resp *resp) {
-    char body[768];
+int ts_register_parser_finish(ts_register_parser *p, int http_status) {
+    ts_register_resp *r = p->r;
+    r->http_status = http_status;
+    // Surface whatever the server said, whether or not it was JSON.
+    if (!r->error[0] && (http_status != 200 || p->json_failed) && p->raw_len)
+        copy_field(r->error, sizeof(r->error), p->raw, p->raw_len);
+    if (http_status != 200) return -10;
+    if (p->json_failed || json_stream_finish(&p->js) != 0) return -11;
+    return 0;
+}
+
+int ts_register_body(const ts_register_req *req, char *body, size_t cap) {
     char nodekey[65];
     char hostname[96];
     char auth[192];
     // Room for the JSON wrapper as well as the URL itself; sizing this to
     // the URL alone truncates a long AuthURL and the poll then never matches.
     char followup[TS_AUTH_URL_MAX + 32];
-    json_stream js;
-    reg_ctx rctx;
-    json_stream_cbs cbs;
-    int n, rc, status = 0;
+    int n;
 
-    memset(resp, 0, sizeof(*resp));
     hex32(nodekey, req->node_pub);
     json_escape(hostname, sizeof(hostname), req->hostname ? req->hostname : "tsesp");
 
@@ -190,41 +197,45 @@ int ts_control_register(ts_control *tc, const ts_register_req *req,
         snprintf(followup, sizeof(followup), ",\"Followup\":\"%s\"", esc);
     }
 
-    // Expiry zero-value means "server decides". Hostinfo is the minimum the
-    // console needs to show a sensible device entry.
-    n = snprintf(body, sizeof(body),
+    // Expiry zero-value means "server decides"; a time in the past is how a
+    // client logs out. Hostinfo is the minimum the console needs to show a
+    // sensible device entry.
+    n = snprintf(body, cap,
                  "{\"Version\":%d"
                  ",\"NodeKey\":\"nodekey:%s\""
-                 ",\"Expiry\":\"0001-01-01T00:00:00Z\""
+                 ",\"Expiry\":\"%s\""
                  ",\"Hostinfo\":{\"OS\":\"esp32\",\"Hostname\":\"%s\""
                  ",\"IPNVersion\":\"0.1.0\",\"DeviceModel\":\"ESP32-WROOM-32U\"}"
                  "%s%s%s}",
-                 TS2021_PROTOCOL_VERSION, nodekey, hostname,
+                 TS2021_PROTOCOL_VERSION, nodekey,
+                 req->logout ? "1970-01-01T00:02:03Z" : "0001-01-01T00:00:00Z",
+                 hostname,
                  req->ephemeral ? ",\"Ephemeral\":true" : "",
                  auth, followup);
-    if (n < 0 || (size_t)n >= sizeof(body)) return -1;
+    if (n < 0 || (size_t)n >= cap) return -1;
+    return n;
+}
 
-    memset(&rctx, 0, sizeof(rctx));
-    rctx.r = resp;
-    rctx.js = &js;
-    cbs.on_value = reg_on_value;
-    cbs.on_enter = NULL;
-    cbs.on_leave = NULL;
-    cbs.ctx = &rctx;
-    json_stream_init(&js, &cbs);
+static int reg_on_data(void *ctx, const uint8_t *data, size_t len) {
+    ts_register_parser_feed((ts_register_parser *)ctx, data, len);
+    return 0;      // always keep reading
+}
+
+int ts_control_register(ts_control *tc, const ts_register_req *req,
+                        ts_register_resp *resp) {
+    char body[768];
+    ts_register_parser parser;
+    int n, rc, status = 0, prc;
+
+    ts_register_parser_init(&parser, resp);
+    n = ts_register_body(req, body, sizeof(body));
+    if (n < 0) return -1;
 
     rc = run_request(tc, "/machine/register", (const uint8_t *)body, (size_t)n,
-                     reg_on_data, &rctx, &status);
-    resp->http_status = status;
-
-    // Surface whatever the server said, whether or not it was JSON.
-    if (!resp->error[0] && (status != 200 || rctx.json_failed) && rctx.raw_len)
-        copy_field(resp->error, sizeof(resp->error), rctx.raw, rctx.raw_len);
-
+                     reg_on_data, &parser, &status);
+    prc = ts_register_parser_finish(&parser, status);
     if (rc != 0) return rc;
-    if (status != 200) return -10;
-    if (rctx.json_failed || json_stream_finish(&js) != 0) return -11;
-    return 0;
+    return prc;
 }
 
 // -------------------------------------------------------------- netmap
@@ -257,12 +268,12 @@ static int map_on_data(void *ctx, const uint8_t *data, size_t len) {
     return 0;
 }
 
-static int build_map_body(const ts_map_req *req, char *body, size_t cap,
-                          int stream, int omit_peers) {
+int ts_map_body(const ts_map_req *req, char *body, size_t cap) {
+    int stream = req->stream, omit_peers = req->omit_peers;
     char nodekey[65], discokey[65], hostname[96];
     char endpoints[TS_MAX_SELF_ENDPOINTS * 56 + 24];
     char netinfo[160];
-    char routes[80];
+    char routes[TS_MAX_ADVERTISED_ROUTES * 24 + 20];
     int n, i;
 
     hex32(nodekey, req->node_pub);
@@ -272,10 +283,15 @@ static int build_map_body(const ts_map_req *req, char *body, size_t cap,
     routes[0] = '\0';
     if (req->nroutes > 0) {
         size_t o = (size_t)snprintf(routes, sizeof(routes), ",\"RoutableIPs\":[");
-        for (i = 0; i < req->nroutes && i < 2; i++) {
+        int first = 1;
+        for (i = 0; i < req->nroutes && i < TS_MAX_ADVERTISED_ROUTES; i++) {
+            char esc[24];
             if (!req->routes[i] || !req->routes[i][0]) continue;
+            json_escape(esc, sizeof(esc), req->routes[i]);
             o += (size_t)snprintf(routes + o, sizeof(routes) - o, "%s\"%s\"",
-                                  i ? "," : "", req->routes[i]);
+                                  first ? "" : ",", esc);
+            first = 0;
+            if (o >= sizeof(routes)) return -1;
         }
         snprintf(routes + o, sizeof(routes) - o, "]");
     }
@@ -326,11 +342,11 @@ static int build_map_body(const ts_map_req *req, char *body, size_t cap,
 
 int ts_control_map(ts_control *tc, const ts_map_req *req,
                    ts_netmap_parser *parser, int *out_status) {
-    char body[832];
+    char body[1024];
     map_ctx mctx;
     int n, rc, status = 0;
 
-    n = build_map_body(req, body, sizeof(body), req->stream, req->omit_peers);
+    n = ts_map_body(req, body, sizeof(body));
     if (n < 0) return -1;
 
     memset(&mctx, 0, sizeof(mctx));
@@ -349,14 +365,18 @@ int ts_control_map(ts_control *tc, const ts_map_req *req,
 
 int ts_control_update_endpoints(ts_control *tc, const ts_map_req *req,
                                 int *out_status) {
-    char body[832];
+    char body[1024];
     map_ctx mctx;
     int n, rc, status = 0;
     ts_netmap_parser throwaway;
 
+    ts_map_req upd = *req;
+
     // OmitPeers with Stream off: the documented way to tell control where we
     // are without asking it to describe the tailnet back to us.
-    n = build_map_body(req, body, sizeof(body), 0, 1);
+    upd.stream = 0;
+    upd.omit_peers = 1;
+    n = ts_map_body(&upd, body, sizeof(body));
     if (n < 0) return -1;
 
     ts_netmap_parser_init(&throwaway, NULL, NULL);
