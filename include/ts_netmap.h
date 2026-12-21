@@ -37,6 +37,9 @@ typedef struct {
     uint16_t home_derp;
     int      online;
     int      has_online;
+    // Control marks a peer whose node key has expired. Its key is no good
+    // for a handshake any more, so nothing should be sent to it.
+    int      expired;
     int      from_changed;              // arrived in PeersChanged, not Peers
 } ts_peer;
 
@@ -48,10 +51,17 @@ typedef struct {
 #endif
 #define TS_DERP_HOST_STR 48
 
+// One region, described by its first node that is a relay (a node marked
+// STUNOnly is passed over). The address lets a caller reach the relay and
+// send STUN to it without a DNS lookup.
 typedef struct {
     uint16_t region_id;
-    char     host[TS_DERP_HOST_STR];   // first node in the region
+    char     host[TS_DERP_HOST_STR];
     char     code[8];                  // "fra", "ams", ...
+    uint8_t  ipv4[4];                  // all zero: not given, use the name
+    uint16_t stun_port;                // 3478 unless told otherwise; 0: no STUN
+    uint16_t derp_port;                // 443 unless told otherwise
+    uint8_t  avoid;                    // control asks clients not to pick it
 } ts_derp_region;
 
 // We only ever advertise one network, and control could in principle approve
@@ -59,6 +69,17 @@ typedef struct {
 #define TS_MAX_SELF_ROUTES 2
 
 typedef struct {
+    // What this message carried. A streaming session sends most things only
+    // when they change, so a field left out means "as before", not "none":
+    // the self_* fields below mean something only when has_self is set, and
+    // derp[] only when has_derp_map is.
+    int  has_self;            // our own Node record
+    int  has_derp_map;
+    // The message listed every peer ("Peers"), not just the changes. Any
+    // peer the caller knows that it did not name has gone. An empty tailnet
+    // is sent without the key at all, so this never says "zero peers".
+    int  full_peers;
+
     uint64_t self_id;
     char self_name[TS_NAME_STR];
     char self_addrs[TS_MAX_ADDRS][TS_ADDR_STR];
@@ -68,6 +89,10 @@ typedef struct {
     char self_endpoints[TS_MAX_ENDPOINTS][TS_ADDR_STR];
     int  self_nendpoints;
     int  self_has_disco;      // the server kept the disco key we sent
+    // When our node key expires, in Unix seconds; 0 if it never does (keys
+    // from a tagged auth key) or the record did not say. Past it, control
+    // stops answering for this key and the device has to register again.
+    int64_t self_key_expiry;
     // Subnet routes the control plane has approved for us. Advertising a
     // route is one-sided: it does nothing until somebody clicks approve in
     // the admin console, and until then peers are never told to send that
@@ -120,6 +145,11 @@ typedef struct {
     ts_netmap_info info;
     ts_peer        peer;
     int            in_peer;
+    ts_derp_region derp_node;  // the DERP node being read, until it ends
+    int            in_derp_node;
+    int            derp_node_stun_only;
+    uint8_t        local_v4[4];
+    uint8_t        local_prefix;   // 0: not known
 
     ts_peer_cb        peer_cb;
     ts_peer_removed_cb removed_cb;
@@ -135,7 +165,14 @@ void ts_netmap_parser_init(ts_netmap_parser *p, ts_peer_cb cb, void *ctx);
 // Tells the parser which IPv4 network this device sits on, so a peer's
 // address on that same network can be ranked above everything else. Without
 // it the scoring cannot tell a useful LAN address from a stale one.
-void ts_netmap_set_local_v4(const uint8_t v4[4], uint8_t prefix_len);
+// ts_netmap_parser_init forgets it; set it again after each init.
+void ts_netmap_set_local_v4(ts_netmap_parser *p, const uint8_t v4[4],
+                            uint8_t prefix_len);
+
+// Parses an RFC 3339 time ("2027-03-01T12:00:00Z", fractions and offsets
+// allowed) into Unix seconds. Anything before 1970, which includes Go's zero
+// time, and anything malformed gives 0.
+int64_t ts_netmap_parse_time(const char *v, size_t len);
 
 // Optional: called after each complete message.
 void ts_netmap_parser_on_message(ts_netmap_parser *p, ts_netmap_msg_cb cb);

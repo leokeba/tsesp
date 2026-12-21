@@ -15,7 +15,8 @@ CORE := src/blake2s.c src/x25519.c src/poly1305.c src/chacha20poly1305.c src/ts2
 TESTS := build/selftest build/hpack_test build/json_test build/stun_test \
          build/nacl_test build/disco_test build/path_test build/client_test \
          build/nat_test \
-         build/wireguard_test build/route_test build/ctl_test build/relay_test
+         build/wireguard_test build/route_test build/ctl_test build/relay_test \
+         build/netmap_parse_test
 
 # Programs that talk to a real control server.
 LIVE  := build/ts2021_handshake build/register_test build/netmap_test build/h2_probe
@@ -64,6 +65,10 @@ build/wireguard_test: host/wireguard_test.c $(CORE)
 build/nat_test: | build
 build/nat_test: host/nat_test.c $(CORE)
 	$(CC) $(CFLAGS) -o $@ host/nat_test.c $(CORE)
+
+build/netmap_parse_test: | build
+build/netmap_parse_test: host/netmap_parse_test.c $(CORE)
+	$(CC) $(CFLAGS) -o $@ host/netmap_parse_test.c $(CORE)
 
 build/route_test: | build
 build/route_test: host/route_test.c $(CORE)

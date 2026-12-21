@@ -81,6 +81,8 @@ static uint32_t s_last_push_ms;
 static char s_local_ep[32];      // 192.168.x.y:41641
 static char s_route[24];         // the LAN we offer to route for
 static uint32_t s_lan_addr;      // the address the route below was derived from
+// The same LAN for the netmap parser, which forgets it on every init.
+static uint8_t s_lan_v4[4], s_lan_prefix;
 static int s_route_approved = -1;   // -1 until a netmap restates our own record
 static char s_public_ep[52];     // what STUN told us, if anything
 
@@ -418,6 +420,7 @@ static ts_result do_map(void) {
     ts_netmap_parser_init(&s_netmap, on_peer, NULL);
     ts_netmap_parser_on_message(&s_netmap, on_netmap_message);
     ts_netmap_parser_on_removed(&s_netmap, on_peer_removed);
+    if (s_lan_prefix) ts_netmap_set_local_v4(&s_netmap, s_lan_v4, s_lan_prefix);
 
     rc = ts_control_map(s_tc, &req, &s_netmap, &status);
     ESP_LOGW(TAG, "map session ended rc=%d http=%d", rc, status);
@@ -521,7 +524,9 @@ static void apply_lan_config(void) {
     while (prefix < 32 && (mask & (0x80000000u >> prefix))) prefix++;
     if (prefix == 0 || prefix > 30) prefix = 24;   // nothing sane: fall back
 
-    ts_netmap_set_local_v4(v4, (uint8_t)prefix);
+    // Picked up by the next map session; the one running keeps the old LAN.
+    memcpy(s_lan_v4, v4, 4);
+    s_lan_prefix = (uint8_t)prefix;
 
     snprintf(was, sizeof(was), "%s", s_route);
     {

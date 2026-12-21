@@ -41,26 +41,25 @@ static void set_str(char *dst, size_t cap, const char *v, size_t len);
 #define EP_SCORE_PRIVATE_V4 2
 #define EP_SCORE_V6         1
 
-static uint8_t s_local_v4[4];
-static uint8_t s_local_prefix;      // 0 means "not known"
-
-void ts_netmap_set_local_v4(const uint8_t v4[4], uint8_t prefix_len) {
-    memcpy(s_local_v4, v4, 4);
-    s_local_prefix = prefix_len;
+void ts_netmap_set_local_v4(ts_netmap_parser *p, const uint8_t v4[4],
+                            uint8_t prefix_len) {
+    memcpy(p->local_v4, v4, 4);
+    p->local_prefix = prefix_len;
 }
 
-static int on_our_network(unsigned a, unsigned b, unsigned c, unsigned d) {
+static int on_our_network(const ts_netmap_parser *p,
+                          unsigned a, unsigned b, unsigned c, unsigned d) {
     uint32_t ours, theirs, mask;
-    if (!s_local_prefix || s_local_prefix > 32) return 0;
-    ours = ((uint32_t)s_local_v4[0] << 24) | ((uint32_t)s_local_v4[1] << 16) |
-           ((uint32_t)s_local_v4[2] << 8) | s_local_v4[3];
+    if (!p->local_prefix || p->local_prefix > 32) return 0;
+    ours = ((uint32_t)p->local_v4[0] << 24) | ((uint32_t)p->local_v4[1] << 16) |
+           ((uint32_t)p->local_v4[2] << 8) | p->local_v4[3];
     theirs = ((uint32_t)a << 24) | ((uint32_t)b << 16) | ((uint32_t)c << 8) | d;
-    mask = s_local_prefix == 32 ? 0xffffffffu
-                                : ~((1u << (32 - s_local_prefix)) - 1);
+    mask = p->local_prefix == 32 ? 0xffffffffu
+                                 : ~((1u << (32 - p->local_prefix)) - 1);
     return (ours & mask) == (theirs & mask);
 }
 
-static int endpoint_score(const char *v, size_t len) {
+static int endpoint_score(const ts_netmap_parser *p, const char *v, size_t len) {
     unsigned a, b, c, d, port;
     char tmp[TS_ADDR_STR];
 
@@ -70,7 +69,7 @@ static int endpoint_score(const char *v, size_t len) {
     if (tmp[0] == '[') return EP_SCORE_V6;
     if (sscanf(tmp, "%u.%u.%u.%u:%u", &a, &b, &c, &d, &port) != 5) return EP_SCORE_V6;
     if (a == 127) return 0;                                            // useless
-    if (on_our_network(a, b, c, d)) return EP_SCORE_OUR_LAN;
+    if (on_our_network(p, a, b, c, d)) return EP_SCORE_OUR_LAN;
     if (a == 10) return EP_SCORE_PRIVATE_V4;
     if (a == 192 && b == 168) return EP_SCORE_PRIVATE_V4;
     if (a == 172 && b >= 16 && b <= 31) return EP_SCORE_PRIVATE_V4;
@@ -80,8 +79,9 @@ static int endpoint_score(const char *v, size_t len) {
 }
 
 // Keeps the best TS_MAX_ENDPOINTS seen so far, evicting the weakest.
-static void peer_add_endpoint(ts_peer *pe, const char *v, size_t len) {
-    int score = endpoint_score(v, len);
+static void peer_add_endpoint(const ts_netmap_parser *p, ts_peer *pe,
+                              const char *v, size_t len) {
+    int score = endpoint_score(p, v, len);
     int i, worst = 0;
 
     if (score == 0) return;
@@ -106,6 +106,109 @@ static void set_str(char *dst, size_t cap, const char *v, size_t len) {
     dst[len] = '\0';
 }
 
+// "DERPMap.Regions.<id>.<rest>": the region id is a map key, so it is part
+// of the path. Returns the region's slot, adding it if there is room, and
+// points *rest at the '.' after the id; -1 for anything else.
+static int derp_region_slot(ts_netmap_parser *p, const char *path, const char **rest) {
+    const char *id, *dot;
+    char idbuf[8];
+    size_t idlen;
+    int i, region;
+
+    if (strncmp(path, "DERPMap.Regions.", 16) != 0) return -1;
+    id = path + 16;
+    dot = strchr(id, '.');
+    if (!dot) return -1;
+    idlen = (size_t)(dot - id);
+    if (!idlen || idlen >= sizeof(idbuf)) return -1;
+    memcpy(idbuf, id, idlen);
+    idbuf[idlen] = '\0';
+    region = atoi(idbuf);
+    if (region <= 0 || region > 65535) return -1;
+    *rest = dot;
+    for (i = 0; i < p->info.nderp; i++)
+        if (p->info.derp[i].region_id == region) return i;
+    if (p->info.nderp >= TS_MAX_DERP_REGIONS) return -1;
+    memset(&p->info.derp[i], 0, sizeof(p->info.derp[i]));
+    p->info.derp[i].region_id = (uint16_t)region;
+    p->info.nderp++;
+    return i;
+}
+
+static long parse_long(const char *v, size_t len) {
+    char tmp[24];
+    if (len >= sizeof(tmp)) return 0;
+    memcpy(tmp, v, len);
+    tmp[len] = '\0';
+    return strtol(tmp, NULL, 10);
+}
+
+static int parse_v4(const char *v, size_t len, uint8_t out[4]) {
+    char tmp[16];
+    unsigned a, b, c, d;
+    char extra;
+    if (len >= sizeof(tmp)) return -1;
+    memcpy(tmp, v, len);
+    tmp[len] = '\0';
+    if (sscanf(tmp, "%u.%u.%u.%u%c", &a, &b, &c, &d, &extra) != 4) return -1;
+    if (a > 255 || b > 255 || c > 255 || d > 255) return -1;
+    out[0] = (uint8_t)a; out[1] = (uint8_t)b; out[2] = (uint8_t)c; out[3] = (uint8_t)d;
+    return 0;
+}
+
+// Days from 1970-01-01 to a proleptic Gregorian date.
+static int64_t days_from_civil(int64_t y, unsigned m, unsigned d) {
+    int64_t era;
+    unsigned yoe, doy, doe;
+    y -= m <= 2;
+    era = (y >= 0 ? y : y - 399) / 400;
+    yoe = (unsigned)(y - era * 400);
+    doy = (153 * (m + (m > 2 ? (unsigned)-3 : 9)) + 2) / 5 + d - 1;
+    doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (int64_t)doe - 719468;
+}
+
+static int digits(const char *v, int n) {
+    int i, r = 0;
+    for (i = 0; i < n; i++) {
+        if (v[i] < '0' || v[i] > '9') return -1;
+        r = r * 10 + (v[i] - '0');
+    }
+    return r;
+}
+
+int64_t ts_netmap_parse_time(const char *v, size_t len) {
+    int y, mo, d, h, mi, sec, off = 0;
+    size_t i = 19;
+    int64_t t;
+
+    if (len < 20 || v[4] != '-' || v[7] != '-' || (v[10] != 'T' && v[10] != 't') ||
+        v[13] != ':' || v[16] != ':')
+        return 0;
+    y = digits(v, 4); mo = digits(v + 5, 2); d = digits(v + 8, 2);
+    h = digits(v + 11, 2); mi = digits(v + 14, 2); sec = digits(v + 17, 2);
+    if (y < 1970 || mo < 1 || mo > 12 || d < 1 || d > 31 || h < 0 || h > 23 ||
+        mi < 0 || mi > 59 || sec < 0 || sec > 60)
+        return 0;
+    if (v[i] == '.') {                       // fractions: whole seconds will do
+        i++;
+        while (i < len && v[i] >= '0' && v[i] <= '9') i++;
+    }
+    if (i < len && (v[i] == 'Z' || v[i] == 'z') && i + 1 == len) {
+        off = 0;
+    } else if (i + 6 == len && (v[i] == '+' || v[i] == '-') && v[i + 3] == ':') {
+        int oh = digits(v + i + 1, 2), om = digits(v + i + 4, 2);
+        if (oh < 0 || om < 0) return 0;
+        off = (oh * 60 + om) * 60;
+        if (v[i] == '-') off = -off;
+    } else {
+        return 0;
+    }
+    t = days_from_civil(y, (unsigned)mo, (unsigned)d) * 86400 +
+        h * 3600 + mi * 60 + sec - off;
+    return t > 0 ? t : 0;
+}
+
 // A one-shot fetch answers with "Peers"; a streaming session answers with
 // "PeersChanged" instead, and sends "Peers" only rarely. Both carry complete
 // Node objects, so both are handled the same way here. Getting this wrong is
@@ -127,21 +230,50 @@ static const char *peer_field(const char *path) {
 
 static void on_enter(void *ctx, const char *path, int is_array) {
     ts_netmap_parser *p = (ts_netmap_parser *)ctx;
-    int from_changed;
+    const char *rest;
+    int from_changed, slot;
     if (!is_array && is_peer_object(path, &from_changed)) {
         memset(&p->peer, 0, sizeof(p->peer));
         p->peer.from_changed = from_changed;
         p->in_peer = 1;
+        return;
+    }
+    if (is_array && strcmp(path, "Peers") == 0) { p->info.full_peers = 1; return; }
+    if (!is_array && strcmp(path, "Node") == 0) { p->info.has_self = 1; return; }
+    if (!is_array && strcmp(path, "DERPMap") == 0) { p->info.has_derp_map = 1; return; }
+    if (!is_array && (slot = derp_region_slot(p, path, &rest)) >= 0 &&
+        strcmp(rest, ".Nodes[]") == 0) {
+        memset(&p->derp_node, 0, sizeof(p->derp_node));
+        p->derp_node.region_id = p->info.derp[slot].region_id;
+        p->derp_node.stun_port = 3478;
+        p->derp_node.derp_port = 443;
+        p->in_derp_node = 1;
+        p->derp_node_stun_only = 0;
     }
 }
 
 static void on_leave(void *ctx, const char *path, int is_array) {
     ts_netmap_parser *p = (ts_netmap_parser *)ctx;
-    int from_changed;
+    const char *rest;
+    int from_changed, slot;
     if (!is_array && is_peer_object(path, &from_changed) && p->in_peer) {
         p->in_peer = 0;
         p->info.peer_count++;
         if (p->peer_cb) p->peer_cb(p->cb_ctx, &p->peer);
+        return;
+    }
+    // The first node that is a relay describes the region; a STUN-only one
+    // would be a host that accepts no DERP connection.
+    if (!is_array && p->in_derp_node && (slot = derp_region_slot(p, path, &rest)) >= 0 &&
+        strcmp(rest, ".Nodes[]") == 0) {
+        ts_derp_region *r = &p->info.derp[slot];
+        p->in_derp_node = 0;
+        if (!r->host[0] && p->derp_node.host[0] && !p->derp_node_stun_only) {
+            memcpy(r->host, p->derp_node.host, sizeof(r->host));
+            memcpy(r->ipv4, p->derp_node.ipv4, 4);
+            r->stun_port = p->derp_node.stun_port;
+            r->derp_port = p->derp_node.derp_port;
+        }
     }
 }
 
@@ -189,6 +321,10 @@ static void on_value(void *ctx, const char *path, const char *v, size_t len,
     }
     // Whether the control plane took the disco key we sent decides whether
     // any peer will even look at our DISCO packets.
+    if (strcmp(path, "Node.KeyExpiry") == 0 && type == JSON_STRING) {
+        p->info.self_key_expiry = ts_netmap_parse_time(v, len);
+        return;
+    }
     if (strcmp(path, "Node.DiscoKey") == 0 && type == JSON_STRING) {
         p->info.self_has_disco = 1;
         return;
@@ -209,35 +345,30 @@ static void on_value(void *ctx, const char *path, const char *v, size_t len,
                     TS_ADDR_STR, v, len);
         return;
     }
-    // "DERPMap.Regions.<id>.Nodes[].HostName" - the region id is a map key,
-    // so it appears in the path itself.
-    if (strncmp(path, "DERPMap.Regions.", 16) == 0 && type == JSON_STRING) {
-        const char *rest = path + 16;
-        const char *dot = strchr(rest, '.');
-        if (dot) {
-            char idbuf[8];
-            size_t idlen = (size_t)(dot - rest);
-            int i, region;
-            if (idlen && idlen < sizeof(idbuf)) {
-                memcpy(idbuf, rest, idlen);
-                idbuf[idlen] = '\0';
-                region = atoi(idbuf);
-                for (i = 0; i < p->info.nderp; i++)
-                    if (p->info.derp[i].region_id == region) break;
-                if (i == p->info.nderp && p->info.nderp < TS_MAX_DERP_REGIONS) {
-                    memset(&p->info.derp[i], 0, sizeof(p->info.derp[i]));
-                    p->info.derp[i].region_id = (uint16_t)region;
-                    p->info.nderp++;
-                }
-                if (i < p->info.nderp) {
-                    if (strcmp(dot, ".RegionCode") == 0)
-                        set_str(p->info.derp[i].code, sizeof(p->info.derp[i].code), v, len);
-                    // Keep the first node only; the others are alternates.
-                    else if (strcmp(dot, ".Nodes[].HostName") == 0 &&
-                             !p->info.derp[i].host[0])
-                        set_str(p->info.derp[i].host, TS_DERP_HOST_STR, v, len);
-                }
-            }
+    if (strncmp(path, "DERPMap.Regions.", 16) == 0) {
+        const char *rest;
+        int slot = derp_region_slot(p, path, &rest);
+        ts_derp_region *n = &p->derp_node;
+        if (slot < 0) return;
+        if (strcmp(rest, ".RegionCode") == 0 && type == JSON_STRING)
+            set_str(p->info.derp[slot].code, sizeof(p->info.derp[slot].code), v, len);
+        else if (strcmp(rest, ".Avoid") == 0)
+            p->info.derp[slot].avoid = type == JSON_TRUE;
+        else if (!p->in_derp_node || strncmp(rest, ".Nodes[].", 9) != 0)
+            return;
+        else if (strcmp(rest + 9, "HostName") == 0 && type == JSON_STRING)
+            set_str(n->host, TS_DERP_HOST_STR, v, len);
+        else if (strcmp(rest + 9, "IPv4") == 0 && type == JSON_STRING) {
+            if (parse_v4(v, len, n->ipv4) != 0) memset(n->ipv4, 0, 4);
+        } else if (strcmp(rest + 9, "STUNPort") == 0 && type == JSON_NUMBER) {
+            long port = parse_long(v, len);
+            // 0 means the default; a negative port means no STUN here.
+            n->stun_port = port < 0 ? 0 : port == 0 || port > 65535 ? 3478 : (uint16_t)port;
+        } else if (strcmp(rest + 9, "DERPPort") == 0 && type == JSON_NUMBER) {
+            long port = parse_long(v, len);
+            n->derp_port = port <= 0 || port > 65535 ? 443 : (uint16_t)port;
+        } else if (strcmp(rest + 9, "STUNOnly") == 0) {
+            p->derp_node_stun_only = type == JSON_TRUE;
         }
         return;
     }
@@ -261,7 +392,7 @@ static void on_value(void *ctx, const char *path, const char *v, size_t len,
         if (pe->naddrs < TS_MAX_ADDRS)
             set_str(pe->addrs[pe->naddrs++], TS_ADDR_STR, v, len);
     } else if (strcmp(field, "Endpoints[]") == 0 && type == JSON_STRING) {
-        peer_add_endpoint(pe, v, len);
+        peer_add_endpoint(p, pe, v, len);
     } else if (strcmp(field, "HomeDERP") == 0 && type == JSON_NUMBER) {
         char tmp[12];
         set_str(tmp, sizeof(tmp), v, len);
@@ -280,6 +411,8 @@ static void on_value(void *ctx, const char *path, const char *v, size_t len,
                 pe->home_derp = (uint16_t)atoi(tmp);
             }
         }
+    } else if (strcmp(field, "Expired") == 0) {
+        pe->expired = type == JSON_TRUE;
     } else if (strcmp(field, "Online") == 0) {
         pe->has_online = 1;
         pe->online = (type == JSON_TRUE);
@@ -317,7 +450,12 @@ static void start_message(ts_netmap_parser *p) {
     p->info.self_nroutes = 0;
     p->info.self_has_allowed_ips = 0;
     p->info.self_has_disco = 0;
+    p->info.self_key_expiry = 0;
+    p->info.has_self = 0;
+    p->info.has_derp_map = 0;
+    p->info.full_peers = 0;
     p->info.nderp = 0;
+    p->in_derp_node = 0;
     cbs.on_value = on_value;
     cbs.on_enter = on_enter;
     cbs.on_leave = on_leave;
