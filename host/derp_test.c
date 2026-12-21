@@ -17,7 +17,7 @@
 int main(int argc, char **argv) {
     const char *host = argc > 1 ? argv[1] : "derp4h.tailscale.com";
     const char *port = argc > 2 ? argv[2] : "443";
-    uint8_t node_priv[32], node_pub[32];
+    uint8_t node_priv[32], node_pub[32], nonce[DERP_NONCE_LEN];
     openssl_io tls;
     derp_conn c;
     derp_opts opts;
@@ -37,6 +37,8 @@ int main(int argc, char **argv) {
     printf("tls         : up\n");
 
     memset(&opts, 0, sizeof(opts));
+    if (posix_random(nonce, sizeof(nonce)) != 0) return 1;
+    opts.nonce = nonce;
     opts.host = host;
     opts.node_priv = node_priv;
     opts.node_pub = node_pub;

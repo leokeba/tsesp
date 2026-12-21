@@ -9,6 +9,7 @@
 #include "esp_tls.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_random.h"
 #include "esp_heap_caps.h"
 #include "derp.h"
 #include "tls_io.h"
@@ -114,6 +115,7 @@ static void derp_task(void *arg) {
 
     for (;;) {
         derp_opts opts;
+        uint8_t nonce[DERP_NONCE_LEN];
         int rc;
 
         ESP_LOGI(TAG, "connecting to %s (heap %u)", s_host,
@@ -124,6 +126,8 @@ static void derp_task(void *arg) {
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
 
         memset(&opts, 0, sizeof(opts));
+        esp_fill_random(nonce, sizeof(nonce));
+        opts.nonce = nonce;
         opts.host = s_host;
         opts.node_priv = s_node_priv;
         opts.node_pub = s_node_pub;
@@ -163,7 +167,10 @@ static void derp_task(void *arg) {
             r = select(sockfd + 1, &rfds, NULL, NULL, &tv);
             if (r < 0) break;
 
-            if (r > 0 || esp_tls_get_bytes_avail((esp_tls_t *)s_tls->tls) > 0) {
+            // Frames can also sit in the relay's own buffer: a read takes
+            // whatever TLS has, which may be more than one frame.
+            if (r > 0 || esp_tls_get_bytes_avail((esp_tls_t *)s_tls->tls) > 0 ||
+                derp_buffered(s_conn)) {
                 int got;
                 xSemaphoreTake(s_iolock, portMAX_DELAY);
                 got = derp_recv(s_conn, src, pkt, sizeof(pkt), &len);
