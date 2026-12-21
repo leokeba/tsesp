@@ -21,3 +21,7 @@ else()
     target_include_directories(tsesp PUBLIC "${TSESP_INCLUDE_DIR}")
     set_target_properties(tsesp PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
 endif()
+
+# After idf_component_register: ESP-IDF first reads this file in script mode,
+# stops there, and could not run this command.
+set_source_files_properties(${TSESP_CRYPTO_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2")

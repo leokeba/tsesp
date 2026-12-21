@@ -29,4 +29,15 @@ set(TSESP_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/ts_node_net.c"
     "${CMAKE_CURRENT_LIST_DIR}/src/tsesp_selftest.c"
 )
+# Where the time goes. ESP-IDF builds with -Og unless told otherwise, and a
+# plain CMake build with no build type gets -O0; both cost them
+# speed, -O0 several times over. Set these on the sources, after the
+# target is declared, so they win over the project's own level.
+set(TSESP_CRYPTO_SOURCES
+    "${CMAKE_CURRENT_LIST_DIR}/src/blake2s.c"
+    "${CMAKE_CURRENT_LIST_DIR}/src/x25519.c"
+    "${CMAKE_CURRENT_LIST_DIR}/src/poly1305.c"
+    "${CMAKE_CURRENT_LIST_DIR}/src/chacha20poly1305.c"
+    "${CMAKE_CURRENT_LIST_DIR}/src/nacl_box.c"
+)
 set(TSESP_INCLUDE_DIR "${CMAKE_CURRENT_LIST_DIR}/include")
