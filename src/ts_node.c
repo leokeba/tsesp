@@ -103,15 +103,27 @@ static void copy_str(char *dst, size_t cap, const char *src) {
 #define BLOB_LEN (4 + 1 + 2 + 32 + 32)
 #define BLOB_REGISTERED 1
 
+static void blob_write(uint8_t b[BLOB_LEN], const uint8_t machine_priv[32],
+                       const uint8_t node_priv[32], int registered, uint16_t region) {
+    memcpy(b, "tsn1", 4);
+    b[4] = registered ? BLOB_REGISTERED : 0;
+    b[5] = (uint8_t)region;
+    b[6] = (uint8_t)(region >> 8);
+    memcpy(b + 7, machine_priv, 32);
+    memcpy(b + 39, node_priv, 32);
+}
+
+int ts_node_state_import(uint8_t *out, size_t cap, const uint8_t machine_priv[32],
+                         const uint8_t node_priv[32], int registered, uint16_t relay_region) {
+    if (!out || !machine_priv || !node_priv || cap < BLOB_LEN) return -1;
+    blob_write(out, machine_priv, node_priv, registered, relay_region);
+    return BLOB_LEN;
+}
+
 int node_save_state(ts_node *n) {
     uint8_t b[BLOB_LEN];
     int rc;
-    memcpy(b, "tsn1", 4);
-    b[4] = n->registered ? BLOB_REGISTERED : 0;
-    b[5] = (uint8_t)n->saved_region;
-    b[6] = (uint8_t)(n->saved_region >> 8);
-    memcpy(b + 7, n->machine_priv, 32);
-    memcpy(b + 39, n->node_priv, 32);
+    blob_write(b, n->machine_priv, n->node_priv, n->registered, n->saved_region);
     rc = n->cfg.cb.state_save ? n->cfg.cb.state_save(n->cfg.cb.ctx, b, sizeof(b)) : -1;
     memset(b, 0, sizeof(b));
     if (rc != 0) {

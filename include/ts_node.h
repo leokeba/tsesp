@@ -274,6 +274,17 @@ typedef struct {
 
 // ------------------------------------------------------------- lifecycle
 
+// For a device that held a machine key and a node key before it used this
+// engine: writes the state blob the engine would have saved for that
+// identity, for state_load to return, so the device stays the same node in
+// the tailnet across the change. `registered` says whether control had
+// accepted that node key; `relay_region` is a relay known to work, or 0.
+// Returns the blob's length, or -1 if `cap` is too small.
+int      ts_node_state_import(uint8_t *out, size_t cap,
+                              const uint8_t machine_priv[32],
+                              const uint8_t node_priv[32],
+                              int registered, uint16_t relay_region);
+
 // Bytes of memory the engine needs for these limits.
 size_t   ts_node_mem_size(const ts_node_limits *limits);
 

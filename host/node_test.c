@@ -1246,6 +1246,26 @@ int main(void) {
     ok(run_until(all_running, 30000), "approval at the URL brings it up");
     ok(!W.hosts[1].leaked, "neither the key nor the URL reached the log");
 
+    printf("an identity imported from before the engine\n");
+    {
+        uint8_t blob[TS_NODE_STATE_MAX], machine[32], node[32];
+        int len, regs;
+        uint16_t region = (uint16_t)(W.hosts[1].blob[5] | W.hosts[1].blob[6] << 8);
+        // Bob's keys, as a device would have kept them on its own.
+        memcpy(machine, W.hosts[1].blob + 7, 32);
+        memcpy(node, W.hosts[1].blob + 39, 32);
+        len = ts_node_state_import(blob, sizeof(blob), machine, node, 1, region);
+        ok(len == W.hosts[1].blob_len && memcmp(blob, W.hosts[1].blob, (size_t)len) == 0,
+           "builds the blob the engine saves for that identity");
+        ok(ts_node_state_import(blob, 10, machine, node, 1, 0) == -1, "and refuses a short buffer");
+        memcpy(W.hosts[1].blob, blob, (size_t)len);
+        W.hosts[1].blob_len = len;
+        regs = W.register_calls;
+        host_boot(1, NULL, default_limits());
+        ok(run_until(all_running, 30000) && W.register_calls == regs,
+           "a node started from it maps without registering again");
+    }
+
     printf("logout\n");
     ts_node_logout(W.hosts[0].n, W.now);
     W.hosts[0].wake = 1;
