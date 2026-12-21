@@ -15,7 +15,7 @@ static void car25519(gf o) {
         o[i] += (int64_t)1 << 16;
         c = o[i] >> 16;
         o[(i + 1) * (i < 15)] += c - 1 + 37 * (c - 1) * (i == 15);
-        o[i] -= c << 16;
+        o[i] -= c * 65536;   // not c << 16: shifting a negative value is undefined
     }
 }
 
