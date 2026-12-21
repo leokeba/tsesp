@@ -91,10 +91,11 @@ static void initial_state(uint8_t ck[32], uint8_t h[32]) {
 
 // ------------------------------------------------------------- device
 
-void wg_device_init(wg_device *d, const uint8_t static_priv[32]) {
-    uint8_t (*saved_ctx)[0];
-    (void)saved_ctx;
-    memset(d->peers, 0, sizeof(d->peers));
+void wg_device_init(wg_device *d, const uint8_t static_priv[32],
+                    wg_peer *peers, int max_peers) {
+    d->peers = peers;
+    d->max_peers = peers ? max_peers : 0;
+    if (peers && max_peers > 0) memset(peers, 0, sizeof(*peers) * (size_t)max_peers);
     memcpy(d->static_priv, static_priv, 32);
     x25519_base(d->static_pub, d->static_priv);
     mac1_key_for(d->static_pub, d->mac1_key);
@@ -102,7 +103,7 @@ void wg_device_init(wg_device *d, const uint8_t static_priv[32]) {
 
 int wg_find_peer(const wg_device *d, const uint8_t remote_static[32]) {
     int i;
-    for (i = 0; i < WG_MAX_PEERS; i++)
+    for (i = 0; i < d->max_peers; i++)
         if (d->peers[i].in_use && memcmp(d->peers[i].remote_static, remote_static, 32) == 0)
             return i;
     return -1;
@@ -113,7 +114,7 @@ int wg_add_peer(wg_device *d, const uint8_t remote_static[32]) {
     wg_peer *p;
 
     if (idx >= 0) return idx;
-    for (i = 0; i < WG_MAX_PEERS; i++) if (!d->peers[i].in_use) { idx = i; break; }
+    for (i = 0; i < d->max_peers; i++) if (!d->peers[i].in_use) { idx = i; break; }
     if (idx < 0) return -1;
 
     p = &d->peers[idx];
@@ -127,7 +128,7 @@ int wg_add_peer(wg_device *d, const uint8_t remote_static[32]) {
 }
 
 void wg_remove_peer(wg_device *d, int idx) {
-    if (idx >= 0 && idx < WG_MAX_PEERS) memset(&d->peers[idx], 0, sizeof(d->peers[idx]));
+    if (idx >= 0 && idx < d->max_peers) memset(&d->peers[idx], 0, sizeof(d->peers[idx]));
 }
 
 static uint32_t now(wg_device *d) { return d->now_ms ? d->now_ms(d->ctx) : 0; }
@@ -139,7 +140,7 @@ static void stash_current(wg_device *d, wg_peer *p);
 
 int wg_is_established(wg_device *d, int idx) {
     wg_peer *p;
-    if (idx < 0 || idx >= WG_MAX_PEERS) return 0;
+    if (idx < 0 || idx >= d->max_peers) return 0;
     p = &d->peers[idx];
     if (!p->in_use) return 0;
     if (p->state == WG_HS_ESTABLISHED &&
@@ -152,7 +153,7 @@ int wg_is_established(wg_device *d, int idx) {
 int wg_needs_handshake(wg_device *d, int idx) {
     wg_peer *p;
     uint32_t t;
-    if (idx < 0 || idx >= WG_MAX_PEERS) return 0;
+    if (idx < 0 || idx >= d->max_peers) return 0;
     p = &d->peers[idx];
     if (!p->in_use) return 0;
     t = now(d);
@@ -182,7 +183,7 @@ int wg_create_initiation(wg_device *d, int idx, uint8_t *out) {
     uint8_t eph_pub[32], dh[32], key[32], ts[12];
     uint64_t secs;
 
-    if (idx < 0 || idx >= WG_MAX_PEERS) return -1;
+    if (idx < 0 || idx >= d->max_peers) return -1;
     p = &d->peers[idx];
     if (!p->in_use) return -1;
 
@@ -271,7 +272,7 @@ static int consume_response(wg_device *d, const uint8_t *msg, size_t len) {
     if (len != WG_RESPONSE_SIZE) return -1;
     receiver = get32le(msg + 8);
 
-    for (i = 0; i < WG_MAX_PEERS; i++) {
+    for (i = 0; i < d->max_peers; i++) {
         wg_peer *p = &d->peers[i];
         if (!p->in_use || p->state != WG_HS_INITIATION_SENT) continue;
         if (p->local_index != receiver) continue;
@@ -339,8 +340,11 @@ static int consume_initiation(wg_device *d, const uint8_t *msg, size_t len,
         return -2;
     mix_hash(h, msg + 40, 48);
 
+    // A stranger, unless the caller keeps sessions only for peers in use
+    // and makes room for this one now.
     idx = wg_find_peer(d, remote_static);
-    if (idx < 0) return -3;            // a stranger; the netmap has not named them
+    if (idx < 0 && d->on_unknown_peer) idx = d->on_unknown_peer(d->ctx, remote_static);
+    if (idx < 0 || idx >= d->max_peers || !d->peers[idx].in_use) return -3;
     p = &d->peers[idx];
 
     // ss
@@ -457,7 +461,7 @@ int wg_encrypt(wg_device *d, int idx, const uint8_t *plain, size_t len,
     uint64_t *send_counter;
     uint32_t remote;
 
-    if (idx < 0 || idx >= WG_MAX_PEERS) return -1;
+    if (idx < 0 || idx >= d->max_peers) return -1;
     p = &d->peers[idx];
     if (!p->in_use) return -1;
     if (len > WG_MAX_PACKET) return -1;
@@ -513,7 +517,7 @@ static int consume_transport(wg_device *d, const uint8_t *msg, size_t len,
     if (ctlen - WG_TAG_LEN > plain_cap) return -1;
     counter_nonce(nonce, counter);
 
-    for (i = 0; i < WG_MAX_PEERS; i++) {
+    for (i = 0; i < d->max_peers; i++) {
         wg_peer *p = &d->peers[i];
         const uint8_t *key = NULL;
         uint64_t *highest = NULL, *window = NULL;

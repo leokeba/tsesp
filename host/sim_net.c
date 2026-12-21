@@ -263,6 +263,7 @@ void sim_start(sim_net *n) {
         env.now_ms = sim_now;
         env.random = sim_random;
         env.ctx = h;
-        ts_path_init(&h->eng, &env, h->disco_priv, h->node_pub);
+        ts_path_init(&h->eng, &env, h->disco_priv, h->node_pub,
+                     h->eng_peers, TS_MAX_PEERS);
     }
 }

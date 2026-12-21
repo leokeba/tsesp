@@ -8,8 +8,13 @@ static uint32_t now(ts_path_engine *e) { return e->env.now_ms(e->env.ctx); }
 static uint32_t since(uint32_t now_ms, uint32_t then_ms) { return now_ms - then_ms; }
 
 int ts_path_init(ts_path_engine *e, const ts_path_env *env,
-                 const uint8_t disco_priv[32], const uint8_t node_pub[32]) {
+                 const uint8_t disco_priv[32], const uint8_t node_pub[32],
+                 ts_path_peer *peers, int max_peers) {
     memset(e, 0, sizeof(*e));
+    if (!peers || max_peers <= 0) return -1;
+    memset(peers, 0, sizeof(*peers) * (size_t)max_peers);
+    e->peers = peers;
+    e->max_peers = max_peers;
     e->env = *env;
     memcpy(e->disco_priv, disco_priv, 32);
     x25519_base(e->disco_pub, e->disco_priv);
@@ -19,14 +24,14 @@ int ts_path_init(ts_path_engine *e, const ts_path_env *env,
 
 int ts_path_find_peer(const ts_path_engine *e, uint64_t id) {
     int i;
-    for (i = 0; i < TS_MAX_PEERS; i++)
+    for (i = 0; i < e->max_peers; i++)
         if (e->peers[i].in_use && e->peers[i].id == id) return i;
     return -1;
 }
 
 static int find_peer_by_disco(const ts_path_engine *e, const uint8_t disco_pub[32]) {
     int i;
-    for (i = 0; i < TS_MAX_PEERS; i++)
+    for (i = 0; i < e->max_peers; i++)
         if (e->peers[i].in_use && memcmp(e->peers[i].disco_pub, disco_pub, 32) == 0)
             return i;
     return -1;
@@ -40,7 +45,7 @@ int ts_path_add_peer(ts_path_engine *e, uint64_t id,
 
     if (idx < 0) {
         int i;
-        for (i = 0; i < TS_MAX_PEERS; i++) if (!e->peers[i].in_use) { idx = i; break; }
+        for (i = 0; i < e->max_peers; i++) if (!e->peers[i].in_use) { idx = i; break; }
         if (idx < 0) return -1;
         memset(&e->peers[idx], 0, sizeof(e->peers[idx]));
         e->peers[idx].in_use = 1;
@@ -145,7 +150,7 @@ static int add_candidate(ts_path_engine *e, ts_path_peer *p,
 
 int ts_path_add_candidate(ts_path_engine *e, int peer_index,
                           const uint8_t ip[16], uint16_t port, uint8_t score) {
-    if (peer_index < 0 || peer_index >= TS_MAX_PEERS || !e->peers[peer_index].in_use)
+    if (peer_index < 0 || peer_index >= e->max_peers || !e->peers[peer_index].in_use)
         return -1;
     return add_candidate(e, &e->peers[peer_index], ip, port, score, 0);
 }
@@ -213,7 +218,7 @@ void ts_path_tick(ts_path_engine *e) {
     uint32_t t = now(e);
     int i, j;
 
-    for (i = 0; i < TS_MAX_PEERS; i++) {
+    for (i = 0; i < e->max_peers; i++) {
         ts_path_peer *p = &e->peers[i];
         int probing_needed;
         if (!p->in_use) continue;
@@ -343,7 +348,7 @@ int ts_path_observed_address(const ts_path_engine *e, uint8_t ip[16], uint16_t *
 
 const ts_path *ts_path_best(const ts_path_engine *e, int peer_index) {
     const ts_path_peer *p;
-    if (peer_index < 0 || peer_index >= TS_MAX_PEERS) return NULL;
+    if (peer_index < 0 || peer_index >= e->max_peers) return NULL;
     p = &e->peers[peer_index];
     if (!p->in_use || p->best < 0) return NULL;
     return &p->paths[p->best];

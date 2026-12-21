@@ -31,6 +31,15 @@ static void rng_cb(void *ctx, uint8_t *out, size_t n) {
     }
 }
 
+static wg_peer A_peers[WG_MAX_PEERS], B_peers[WG_MAX_PEERS], P_peers[WG_MAX_PEERS],
+               Q_peers[WG_MAX_PEERS], R_peers[WG_MAX_PEERS], C_peers[WG_MAX_PEERS];
+
+static int unknown_calls;
+static int add_unknown(void *ctx, const uint8_t remote_static[32]) {
+    unknown_calls++;
+    return wg_add_peer((wg_device *)ctx, remote_static);
+}
+
 static void wire(wg_device *d) {
     d->now_ms = now_cb;
     d->random = rng_cb;
@@ -49,8 +58,8 @@ int main(void) {
     rng_cb(NULL, a_priv, 32); x25519_clamp(a_priv);
     rng_cb(NULL, b_priv, 32); x25519_clamp(b_priv);
 
-    wg_device_init(&A, a_priv); wire(&A);
-    wg_device_init(&B, b_priv); wire(&B);
+    wg_device_init(&A, a_priv, A_peers, WG_MAX_PEERS); wire(&A);
+    wg_device_init(&B, b_priv, B_peers, WG_MAX_PEERS); wire(&B);
 
     printf("handshake\n");
     ia = wg_add_peer(&A, B.static_pub);
@@ -162,8 +171,8 @@ int main(void) {
 
         rng_cb(NULL, p_priv, 32); x25519_clamp(p_priv);
         rng_cb(NULL, q_priv, 32); x25519_clamp(q_priv);
-        wg_device_init(&P, p_priv); wire(&P);
-        wg_device_init(&Q, q_priv); wire(&Q);
+        wg_device_init(&P, p_priv, P_peers, WG_MAX_PEERS); wire(&P);
+        wg_device_init(&Q, q_priv, Q_peers, WG_MAX_PEERS); wire(&Q);
         ip = wg_add_peer(&P, Q.static_pub);
         iq = wg_add_peer(&Q, P.static_pub);
 
@@ -203,7 +212,7 @@ int main(void) {
         rng_cb(NULL, r_priv, 32); x25519_clamp(r_priv);
         rng_cb(NULL, far_priv, 32); x25519_clamp(far_priv);
         x25519_base(far_pub, far_priv);
-        wg_device_init(&R, r_priv); wire(&R);
+        wg_device_init(&R, r_priv, R_peers, WG_MAX_PEERS); wire(&R);
         ir = wg_add_peer(&R, far_pub);        // switched off; never answers
 
         wg_create_initiation(&R, ir, ri);
@@ -235,12 +244,42 @@ int main(void) {
         static wg_device C;
         uint8_t c_priv[32], c_init[WG_INITIATION_SIZE];
         rng_cb(NULL, c_priv, 32); x25519_clamp(c_priv);
-        wg_device_init(&C, c_priv); wire(&C);
+        wg_device_init(&C, c_priv, C_peers, WG_MAX_PEERS); wire(&C);
         wg_add_peer(&C, B.static_pub);
         wg_create_initiation(&C, 0, c_init);
         rc = wg_handle(&B, c_init, sizeof(c_init), plain, sizeof(plain), &plain_len,
                        reply, sizeof(reply), &reply_len);
         ok(rc == -3, "a handshake from a node we were never told about is refused");
+
+        // The same stranger, once the owner of the table vouches for them.
+        unknown_calls = 0;
+        B.on_unknown_peer = add_unknown;
+        B.ctx = &B;
+        wg_create_initiation(&C, 0, c_init);
+        rc = wg_handle(&B, c_init, sizeof(c_init), plain, sizeof(plain), &plain_len,
+                       reply, sizeof(reply), &reply_len);
+        ok(unknown_calls == 1 && rc >= 0 && reply_len == WG_RESPONSE_SIZE,
+           "on_unknown_peer can admit them, and the handshake is answered");
+        ok(rc >= 0 && memcmp(B.peers[rc].remote_static, C.static_pub, 32) == 0,
+           "under the key the initiation proved");
+        B.on_unknown_peer = NULL;
+    }
+
+    printf("table size is the caller's\n");
+    {
+        static wg_device T;
+        static wg_peer two[2];
+        uint8_t t_priv[32], k[3][32];
+        int i;
+        rng_cb(NULL, t_priv, 32); x25519_clamp(t_priv);
+        wg_device_init(&T, t_priv, two, 2); wire(&T);
+        for (i = 0; i < 3; i++) { rng_cb(NULL, k[i], 32); x25519_clamp(k[i]); x25519_base(k[i], k[i]); }
+        ok(wg_add_peer(&T, k[0]) == 0 && wg_add_peer(&T, k[1]) == 1, "two peers fit in two slots");
+        ok(wg_add_peer(&T, k[2]) == -1, "a third is refused");
+        wg_remove_peer(&T, 0);
+        ok(wg_add_peer(&T, k[2]) == 0, "and fits once a slot is freed");
+        ok(wg_encrypt(&T, 2, (const uint8_t *)"x", 1, out, sizeof(out), &out_len) == -1,
+           "an index past the table is rejected");
     }
 
     printf("\n%s\n", fails ? "WIREGUARD TESTS FAILED" : "all WireGuard tests passed");

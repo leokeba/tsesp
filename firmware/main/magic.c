@@ -577,7 +577,11 @@ int magic_start(const uint8_t disco_priv[32], const uint8_t node_pub[32],
 
     s_wg = calloc(1, sizeof(*s_wg));
     if (!s_wg) { close(s_sock); s_sock = -1; free(s_eng); s_eng = NULL; return -1; }
-    wg_device_init(s_wg, node_priv_for_wg);
+    {
+        wg_peer *wg_peers = calloc(WG_MAX_PEERS, sizeof(*wg_peers));
+        if (!wg_peers) { close(s_sock); s_sock = -1; free(s_eng); s_eng = NULL; return -1; }
+        wg_device_init(s_wg, node_priv_for_wg, wg_peers, WG_MAX_PEERS);
+    }
     s_wg->now_ms = env_now;
     s_wg->random = env_random;
     s_wg->unix_time = wg_unix_time;
@@ -587,7 +591,11 @@ int magic_start(const uint8_t disco_priv[32], const uint8_t node_pub[32],
     env.now_ms = env_now;
     env.random = env_random;
     env.on_path_change = on_path_change;
-    ts_path_init(s_eng, &env, disco_priv, node_pub);
+    {
+        ts_path_peer *path_peers = calloc(TS_MAX_PEERS, sizeof(*path_peers));
+        if (!path_peers) return -1;
+        ts_path_init(s_eng, &env, disco_priv, node_pub, path_peers, TS_MAX_PEERS);
+    }
 
     // The handshake path runs X25519 on this stack.
     xTaskCreate(magic_task, "magic", 8192, NULL, 5, NULL);

@@ -27,6 +27,7 @@
 #define WG_TRANSPORT_HEADER 16
 #define WG_TAG_LEN         16
 
+// A convenient table size for callers with no better idea.
 #ifndef WG_MAX_PEERS
 #define WG_MAX_PEERS 8
 #endif
@@ -103,17 +104,26 @@ typedef struct {
     uint8_t static_priv[32];
     uint8_t static_pub[32];
     uint8_t mac1_key[32];           // BLAKE2s("mac1----" || our public key)
-    wg_peer peers[WG_MAX_PEERS];
+    wg_peer *peers;                 // caller's storage, max_peers entries
+    int      max_peers;
     uint32_t (*now_ms)(void *ctx);
     void (*random)(void *ctx, uint8_t *out, size_t n);
     // Real seconds since the Unix epoch, for the handshake timestamp. A
     // peer refuses a timestamp older than the last it saw, so a device that
     // reboots with a bad clock cannot re-handshake.
     uint64_t (*unix_time)(void *ctx);
+    // Optional: a handshake initiation authenticated a static key that is
+    // not in the table. Return the index of a peer just added for it
+    // (wg_add_peer), or -1 to refuse. This is how a caller that keeps
+    // sessions only for peers in use lets an idle peer start one.
+    int (*on_unknown_peer)(void *ctx, const uint8_t remote_static[32]);
     void *ctx;
 } wg_device;
 
-void wg_device_init(wg_device *d, const uint8_t static_priv[32]);
+// `peers` is the caller's table of `max_peers` entries; it must outlive the
+// device and is cleared here. Callbacks are left as they were.
+void wg_device_init(wg_device *d, const uint8_t static_priv[32],
+                    wg_peer *peers, int max_peers);
 
 // Returns the peer index, or -1 if the table is full or the key is unusable.
 int  wg_add_peer(wg_device *d, const uint8_t remote_static[32]);

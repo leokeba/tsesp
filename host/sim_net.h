@@ -48,6 +48,7 @@ typedef struct {
     char     name[16];
 
     ts_path_engine eng;
+    ts_path_peer   eng_peers[TS_MAX_PEERS];
     uint8_t  disco_priv[32], disco_pub[32], node_pub[32];
 
     uint8_t  lan_ip[16];

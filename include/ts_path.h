@@ -20,6 +20,8 @@
 #ifndef TS_MAX_PATHS
 #define TS_MAX_PATHS 8          // candidate addresses tracked per peer
 #endif
+// A convenient table size for callers with no better idea; the engine
+// itself is sized by whoever calls ts_path_init.
 #ifndef TS_MAX_PEERS
 #define TS_MAX_PEERS 16
 #endif
@@ -86,7 +88,8 @@ typedef struct {
     uint8_t      disco_priv[32];
     uint8_t      disco_pub[32];
     uint8_t      node_pub[32];
-    ts_path_peer peers[TS_MAX_PEERS];
+    ts_path_peer *peers;         // caller's storage, max_peers entries
+    int          max_peers;
     int          npeers;
 
     // Peers tell us where our packets appear to come from. On a network
@@ -101,8 +104,11 @@ typedef struct {
     uint32_t pings_sent, pongs_sent, pongs_received, unknown_senders;
 } ts_path_engine;
 
+// `peers` is the caller's table of `max_peers` entries; it must outlive the
+// engine and is cleared here.
 int  ts_path_init(ts_path_engine *e, const ts_path_env *env,
-                  const uint8_t disco_priv[32], const uint8_t node_pub[32]);
+                  const uint8_t disco_priv[32], const uint8_t node_pub[32],
+                  ts_path_peer *peers, int max_peers);
 
 // Adds or updates a peer. Returns the peer index, or -1 if the table is full.
 int  ts_path_add_peer(ts_path_engine *e, uint64_t id,
