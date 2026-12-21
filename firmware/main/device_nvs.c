@@ -1,10 +1,8 @@
 #include <string.h>
 #include "esp_err.h"
 #include "esp_log.h"
-#include "esp_random.h"
 #include "nvs_flash.h"
 #include "nvs.h"
-#include "tscrypto.h"
 #include "device_nvs.h"
 
 static const char *TAG = "nvs";
@@ -31,45 +29,51 @@ static esp_err_t blob_set(const char *key, const void *val, size_t len) {
     return err;
 }
 
-esp_err_t device_keys_load(uint8_t machine[32], uint8_t node[32], uint8_t disco[32]) {
+bool device_legacy_keys_get(uint8_t machine[32], uint8_t node[32]) {
     struct { uint8_t machine[32], node[32], disco[32]; } keys;
-    esp_err_t err = blob_get("keys", &keys, sizeof(keys));
-
-    if (err == ESP_OK) {
-        memcpy(machine, keys.machine, 32);
-        memcpy(node, keys.node, 32);
-        memcpy(disco, keys.disco, 32);
-        ESP_LOGI(TAG, "identity loaded from flash");
-        return ESP_OK;
-    }
-    if (err != ESP_ERR_NVS_NOT_FOUND && err != ESP_ERR_NVS_NOT_INITIALIZED) {
-        ESP_LOGW(TAG, "reading identity failed (%s), generating a new one",
-                 esp_err_to_name(err));
-    }
-
-    // esp_fill_random draws from the hardware RNG, which is only truly random
-    // once the RF subsystem is up - and it is, because Wi-Fi starts first.
-    esp_fill_random(&keys, sizeof(keys));
-    x25519_clamp(keys.machine);
-    x25519_clamp(keys.node);
-    x25519_clamp(keys.disco);
-
-    err = blob_set("keys", &keys, sizeof(keys));
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "could not store identity: %s", esp_err_to_name(err));
-        return err;
-    }
+    if (blob_get("keys", &keys, sizeof(keys)) != ESP_OK) return false;
     memcpy(machine, keys.machine, 32);
     memcpy(node, keys.node, 32);
-    memcpy(disco, keys.disco, 32);
-    ESP_LOGI(TAG, "new identity generated and stored");
-    return ESP_OK;
+    memset(&keys, 0, sizeof(keys));
+    return true;
+}
+
+int device_node_state_get(uint8_t *buf, size_t cap) {
+    nvs_handle_t h;
+    size_t sz = cap;
+    esp_err_t err = nvs_open(NS, NVS_READONLY, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return 0;
+    if (err != ESP_OK) return -1;
+    err = nvs_get_blob(h, "node", buf, &sz);
+    nvs_close(h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return 0;
+    if (err != ESP_OK) {
+        // Includes a blob larger than cap, which the engine treats as
+        // unusable state rather than as no state.
+        ESP_LOGW(TAG, "reading the node state failed (%s)", esp_err_to_name(err));
+        return -1;
+    }
+    return (int)sz;
+}
+
+esp_err_t device_node_state_set(const uint8_t *buf, size_t len) {
+    nvs_handle_t h;
+    esp_err_t err;
+    if (len) return blob_set("node", buf, len);
+    err = nvs_open(NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    err = nvs_erase_key(h, "node");
+    if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    return err;
 }
 
 esp_err_t device_keys_erase(void) {
     nvs_handle_t h;
     esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
     if (err != ESP_OK) return err;
+    nvs_erase_key(h, "node");
     nvs_erase_key(h, "keys");
     nvs_erase_key(h, "reg");
     err = nvs_commit(h);

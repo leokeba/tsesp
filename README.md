@@ -580,14 +580,16 @@ include/disco.h           src/disco.c            DISCO message framing
 include/ts_path.h         src/ts_path.c          path discovery and selection
 include/ts_client.h       src/ts_client.c        the device's state machine
 include/ts_control.h      src/ts_control.c       upgrade + handshake + /machine/*
+include/ts_node.h         src/ts_node*.c         the node engine: everything above
+                                                 behind one non-blocking API
 
-firmware/main/main.c                             boot sequence + control task
+firmware/main/main.c                             boot sequence
+firmware/main/node.c                             the engine's ESP-IDF callbacks: sockets,
+                                                 TLS, flash, the tunnel; its one task
 firmware/main/net.c, portal.c                    Wi-Fi, setup portal, status page
-firmware/main/magic.c                            UDP socket, DISCO, WireGuard driver
-firmware/main/derp_task.c, tls_io.c              relay connection
 firmware/main/tun.c                              lwIP interface + NAPT (subnet routing)
 firmware/main/ota.c                              updates over the tunnel + rollback
-firmware/main/peers.c, device_nvs.c              peer table, persistent identity
+firmware/main/device_nvs.c                       persistent identity, Wi-Fi credentials
 firmware/partitions.csv                          two app slots + otadata
 
 host/sim_net.c                                   fake UDP network + fake NATs

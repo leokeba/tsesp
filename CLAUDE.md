@@ -44,8 +44,9 @@ identity, and `idf.py flash` leaves it alone.
   looks more natural and silently kills subnet routing; that bug is written up
   in README.md.
 - **Protocol code never touches a socket.** Everything in `src/` goes through
-  `ts_io`; `host/posix_io.c` and `firmware/main/esp_io.c` are the only
-  implementations. A new dependency on a platform header in `src/` is a bug.
+  `ts_io` or the node engine's callbacks (`include/ts_node.h`); the host
+  harness and `firmware/main/node.c` are the only implementations. A new
+  dependency on a platform header in `src/` is a bug.
 - **The netmap is never held whole in memory.** Peers are streamed to a
   callback and forgotten. Buffering the response would undo the reason this
   fits on the chip at all.

@@ -15,9 +15,7 @@
 #include "lwip/sockets.h"
 #include "net.h"
 #include "device_nvs.h"
-#include "peers.h"
-#include "magic.h"
-#include "derp_task.h"
+#include "node.h"
 #include "tun.h"
 #include "ota.h"
 #include "esp_timer.h"
@@ -749,6 +747,10 @@ static const char *state_text(const char *s) {
     if (!strcmp(s, "start"))            return T("Başlatılıyor", "Starting");
     if (!strcmp(s, "starting"))         return T("Başlatılıyor", "Starting");
     if (!strcmp(s, "stopped"))          return T("Durduruldu", "Stopped");
+    if (!strcmp(s, "no-link"))          return T("Ağ bağlantısı yok", "No network link");
+    if (!strcmp(s, "key-expired"))      return T("Anahtarın süresi doldu", "Key expired");
+    if (!strcmp(s, "logged-out"))       return T("Oturum kapatıldı", "Logged out");
+    if (!strcmp(s, "failed"))           return T("Başarısız", "Failed");
     return s;
 }
 
@@ -869,18 +871,28 @@ static const char *bare_addr(const char *addr, char *buf, size_t cap) {
 }
 
 // The same classification the peer list and the Genel-tab preview both need:
-// a direct path beats a relay, a relay beats a disco probe still in flight.
-static void peer_tag(char *tag, size_t cap, peer_entry *e) {
-    const ts_path *best = magic_best_for(e);
-    if (best)
+// a direct path beats a relay, a relay beats a session still looking for
+// one. A peer nothing has talked to yet has no session at all - the engine
+// only opens one for traffic - which is idleness, not a fault.
+static void peer_tag(char *tag, size_t cap, const ts_node_peer_info *e) {
+    if (e->path == TS_NODE_PATH_DIRECT)
         snprintf(tag, cap, "<span class='tag direct'>%s %u ms</span>",
-                 T("doğrudan", "direct"), best->latency_ms);
-    else if (e->has_node_key && derp_task_connected())
+                 T("doğrudan", "direct"), (unsigned)e->latency_ms);
+    else if (e->path == TS_NODE_PATH_RELAY)
         snprintf(tag, cap, "<span class='tag relay'>%s</span>", T("dolaylı", "relayed"));
-    else if (e->has_disco && e->nendpoints)
+    else if (e->has_session)
         snprintf(tag, cap, "<span class='tag probing'>%s</span>", T("bağlanıyor", "connecting"));
+    else if (e->online)
+        snprintf(tag, cap, "<span class='tag none'>%s</span>", T("beklemede", "idle"));
     else
         snprintf(tag, cap, "<span class='tag none'>%s</span>", T("bağlantı yok", "no connection"));
+}
+
+// A peer's tailnet address, or "-" when the netmap has not given one.
+static const char *peer_addr(const ts_node_peer_info *e, char *buf, size_t cap) {
+    if (e->addr.b[10] != 0xff || e->addr.b[11] != 0xff) return "-";
+    node_ip_text(&e->addr, buf, cap);
+    return buf;
 }
 
 static const char *restart_form(void) {
@@ -917,6 +929,7 @@ static esp_err_t get_status(httpd_req_t *req) {
     uint32_t link_reconnects = 0;
     int i, n;
     uint32_t pings = 0, pongs = 0, tun_in = 0, tun_out = 0, derp_tx = 0, derp_rx = 0;
+    ts_node_status nst;
     uint32_t fwd_in = 0, fwd_out = 0, fwd_big = 0;
     uint32_t ip_fw = 0, ip_rterr = 0, ip_drop = 0;
     uint32_t tr_untrans = 0, tr_replies = 0;
@@ -933,12 +946,14 @@ static esp_err_t get_status(httpd_req_t *req) {
     resolve_lang(req);
     if (!page) return httpd_resp_send_500(req);
 
+    node_get_status(&nst);
     net_get_ip(ip, sizeof(ip));
     net_get_wifi_info(wifi_ssid, sizeof(wifi_ssid), &rssi, &channel);
     // A device that quietly rode out a modem reboot looks identical to one
     // that never lost the link. This is the difference.
     net_get_link_stats(&link_reconnects, NULL);
-    magic_stats(&pings, &pongs);
+    pings = nst.handshakes;
+    pongs = nst.peers_relayed;
     tun_stats(&tun_in, &tun_out);
     tun_route_stats(&fwd_in, &fwd_out, &fwd_big);
     tun_ip_stats(&ip_fw, &ip_rterr, &ip_drop);
@@ -969,7 +984,8 @@ static esp_err_t get_status(httpd_req_t *req) {
         }
         if (!found) snprintf(arp, sizeof(arp), "<li>%s</li>", T("hiçbiri", "none"));
     }
-    derp_task_stats(&derp_tx, &derp_rx);
+    derp_tx = nst.relay_reconnects;
+    derp_rx = nst.control_sessions;
     cpu_load(&core0, &core1);
     esp_chip_info(&chip);
     esp_flash_get_size(NULL, &flash);
@@ -1035,7 +1051,7 @@ static esp_err_t get_status(httpd_req_t *req) {
     o += snprintf(page + o, room(cap, o), "<div class=panels>");
 
     /* ---- Genel: kart kart özet ---- */
-    n = peers_count();
+    n = nst.peers_known;
     html_escape(esc, sizeof(esc), s_status.name && s_status.name[0] ? s_status.name : "-");
     {
         // Every peer, not a cap - the card itself scrolls once it runs out
@@ -1048,11 +1064,11 @@ static esp_err_t get_status(httpd_req_t *req) {
                 "<span class=v>%s</span></div>",
                 T("Henüz yok", "None yet"), T("ağ haritası bekleniyor", "waiting for the netmap"));
         for (i = 0; i < n && sizeof(devrows) - dr > 300; i++) {
-            peer_entry *e = peers_at(i);
-            char nm2[TS_NAME_STR * 2], tag2[80];
-            if (!e) continue;
-            peer_tag(tag2, sizeof(tag2), e);
-            html_escape(nm2, sizeof(nm2), e->name[0] ? e->name : T("(isimsiz)", "(unnamed)"));
+            ts_node_peer_info e;
+            char nm2[TS_NODE_NAME_MAX * 2], tag2[80];
+            if (node_get_peer(i, &e) < 0) break;
+            peer_tag(tag2, sizeof(tag2), &e);
+            html_escape(nm2, sizeof(nm2), e.name[0] ? e.name : T("(isimsiz)", "(unnamed)"));
             dr += (size_t)snprintf(devrows + dr, sizeof(devrows) - dr,
                 "<div class=rowline><span class=k>%s</span><span class=v>%s</span></div>",
                 nm2, tag2);
@@ -1177,7 +1193,7 @@ static esp_err_t get_status(httpd_req_t *req) {
           "\"Shared home network\" is the LAN you can reach remotely through this device. It needs approving in the Tailscale admin console."),
         (copy_cell(c2, sizeof(c2), T("Ev ağındaki adresi", "Home network address"), ip), c2),
         (copy_cell(c3, sizeof(c3), T("İnternetten görünen adres", "Public address as seen from the internet"),
-                   magic_get_public(pub, sizeof(pub)) ? pub : T("henüz belirlenmedi", "not yet determined")), c3),
+                   node_public_addr(pub, sizeof(pub)) ? pub : T("henüz belirlenmedi", "not yet determined")), c3),
         (copy_cell(c4, sizeof(c4), T("Paylaşılan ev ağı", "Shared home network"),
                    s_status.route[0] ? s_status.route : "-"), c4),
         T("Ev ağına uzaktan erişim", "Remote access to the home network"),
@@ -1219,12 +1235,12 @@ static esp_err_t get_status(httpd_req_t *req) {
           "Devices try to reach each other directly. If the modems don't allow it, traffic detours "
           "through a Tailscale server in between: slower, but it always works."),
         T("Doğrudan bağlanan", "Connected directly"), s_status.paths_up,
-        T("Şifreli tünel", "Encrypted tunnel"), magic_tunnels_up(),
-        T("Ara sunucu", "Relay server"), derp_task_connected() ? derp_task_region_name() : T("bağlı değil", "not connected"),
-        T("Bağlantı denemesi", "Connection attempts"), (unsigned)pings,
-        T("Gelen yanıt", "Replies received"), (unsigned)pongs,
-        T("Röleden giden", "Sent via relay"), (unsigned)derp_tx,
-        T("Röleden gelen", "Received via relay"), (unsigned)derp_rx,
+        T("Şifreli tünel", "Encrypted tunnel"), (int)nst.sessions,
+        T("Ara sunucu", "Relay server"), nst.relay_region ? nst.relay_code : T("bağlı değil", "not connected"),
+        T("Tünel el sıkışması", "Tunnel handshakes"), (unsigned)pings,
+        T("Röle üzerinden bağlanan", "Connected via relay"), (unsigned)pongs,
+        T("Röleye yeniden bağlanma", "Relay reconnects"), (unsigned)derp_tx,
+        T("Kontrol sunucusu oturumu", "Control server sessions"), (unsigned)derp_rx,
         T("Hız testi", "Speed test"),
         T("Bu tarayıcı ile cihaz arasında ölçülen gerçek indirme hızı - Wi-Fi, tünel ve şifrelemenin "
           "tümü dahil. README'deki &quot;1-3 Mbps beklenti&quot; buradan doğrulanır.",
@@ -1241,14 +1257,15 @@ static esp_err_t get_status(httpd_req_t *req) {
             "<span>%s</span></div></div>",
             T("Henüz yok", "None yet"), T("ağ haritası bekleniyor", "waiting for the netmap"));
     for (i = 0; i < n && room(cap, o) > 700; i++) {
-        peer_entry *e = peers_at(i);
-        char nm[TS_NAME_STR * 2], tag[80];
-        if (!e) continue;
+        ts_node_peer_info e;
+        char nm[TS_NODE_NAME_MAX * 2], tag[80];
+        const char *paddr;
+        if (node_get_peer(i, &e) < 0) break;
 
-        peer_tag(tag, sizeof(tag), e);
+        peer_tag(tag, sizeof(tag), &e);
 
-        html_escape(nm, sizeof(nm), e->name[0] ? e->name : T("(isimsiz)", "(unnamed)"));
-        bare_addr(e->addr, bare, sizeof(bare));
+        html_escape(nm, sizeof(nm), e.name[0] ? e.name : T("(isimsiz)", "(unnamed)"));
+        paddr = peer_addr(&e, bare, sizeof(bare));
         o += snprintf(page + o, room(cap, o),
             "<div class=peer><span class='dot %s'></span>"
             "<div class=nm>"
@@ -1257,9 +1274,9 @@ static esp_err_t get_status(httpd_req_t *req) {
             "<span>%s<button class='cp sm' onclick=\"cp(this,'%s')\" "
             "title='%s'>" ICON_COPY "</button></span>"
             "</div>%s</div>",
-            e->online ? "ok" : "none",
+            e.online ? "ok" : "none",
             nm, nm, T("Adı kopyala", "Copy the name"),
-            e->addr[0] ? bare : "-", e->addr[0] ? bare : "-", T("Adresi kopyala", "Copy the address"),
+            paddr, paddr, T("Adresi kopyala", "Copy the address"),
             tag);
     }
     o += snprintf(page + o, room(cap, o), "</div>");
@@ -1524,7 +1541,7 @@ static esp_err_t get_settings(httpd_req_t *req) {
 
     if (!page) return httpd_resp_send_500(req);
     net_get_ip(ip, sizeof(ip));
-    if (!magic_get_public(pub, sizeof(pub))) strncpy(pub, T("öğrenilemedi", "not yet determined"), sizeof(pub) - 1);
+    if (!node_public_addr(pub, sizeof(pub))) strncpy(pub, T("öğrenilemedi", "not yet determined"), sizeof(pub) - 1);
 
     {
         char langbtn[LANG_TOGGLE_MAX];
@@ -1555,7 +1572,7 @@ static esp_err_t get_settings(httpd_req_t *req) {
             T("Geri", "Back"),
             T("Yerel IP", "Local IP"), ip,
             T("İnternetten görünen adres", "Public address as seen from the internet"), pub,
-            T("UDP portu", "UDP port"), MAGIC_PORT,
+            T("UDP portu", "UDP port"), NODE_UDP_PORT,
             T("Kayit", "Registration"), device_is_registered() ? T("kayitli", "registered") : T("kayitli degil", "not registered"),
             restart_form(),
             T("Kimligi silip yeniden kaydolur. Wi-Fi ayarlari kalir.",

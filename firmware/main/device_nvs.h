@@ -1,5 +1,5 @@
-// Persistent device state: the three keys that make this a stable tailnet
-// node, and the Wi-Fi credentials the user typed into the setup page.
+// Persistent device state: the node engine's identity, and the Wi-Fi
+// credentials the user typed into the setup page.
 //
 // The keys must survive reboots. Losing them turns the device into a
 // different machine that has to be approved again.
@@ -8,15 +8,22 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include "esp_err.h"
 
 #define WIFI_SSID_MAX 33
 #define WIFI_PASS_MAX 65
 
-// Loads the identity, generating and storing it on first boot.
-// machine: identifies the device to the control plane
-// node:    identifies it inside the tailnet
-// disco:   used for peer-to-peer path discovery
-esp_err_t device_keys_load(uint8_t machine[32], uint8_t node[32], uint8_t disco[32]);
+// The node engine's state blob (keys, registration, a relay that worked):
+// its length, 0 if there is none, -1 if it cannot be read. Saving len 0
+// erases it.
+int       device_node_state_get(uint8_t *buf, size_t cap);
+esp_err_t device_node_state_set(const uint8_t *buf, size_t len);
+
+// The identity the firmware kept before the engine: machine and node keys.
+// Read once, to carry the device over as the same node, and left in place
+// so an image rolled back by OTA still finds it. False if there is none.
+bool      device_legacy_keys_get(uint8_t machine[32], uint8_t node[32]);
 
 // Forgets the identity, so the next boot registers as a new device.
 esp_err_t device_keys_erase(void);
