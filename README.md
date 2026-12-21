@@ -527,6 +527,7 @@ make                       # build everything
 ./build/stun_test          # STUN parser + a live query
 ./build/netmap_test        # fetch a registered node's netmap
 ./build/h2_probe           # dump the raw bytes inside the tunnel (diagnostic)
+make build/node_probe      # the node engine on the real network (needs OpenSSL)
 ```
 
 Run `register_test` without an auth key and the server only hands back a
@@ -536,6 +537,24 @@ login URL — **nothing gets added to any tailnet**. To actually join a device:
 TSESP_AUTHKEY=tskey-auth-...  ./build/register_test     # with a key, one step
 TSESP_FOLLOWUP=<login-url>    ./build/register_test     # wait until the URL is approved
 ```
+
+`node_probe` runs the whole node engine (`include/ts_node.h`) on POSIX
+sockets: control, a DERP relay over OpenSSL, STUN, DISCO and WireGuard on
+one UDP port. It answers pings to its tailnet address and, with `-p <peer>`,
+pings a peer by MagicDNS name. `-e -l` registers ephemeral and logs out at the
+end. Without a key it stops at the login URL, which it prints only with `-U`.
+
+```
+TSESP_AUTHKEY=tskey-auth-...  ./build/node_probe -e -l -p <peer> -t 60
+```
+
+Measured on a Linux machine on the same LAN as the peer, with an auth key:
+registered after 0.15 s, netmap and address after 0.26 s, public address
+from the home region's STUN server after 0.29 s, home relay (Paris) up after
+0.34 s, first WireGuard session after 0.40 s, direct path after 1.8 s; 56 of
+57 pings answered during a 60 s run (the last was in flight at logout), and
+the logout accepted. Not measured: a peer reachable only through the relay,
+or a NAT between the two.
 
 Against Headscale: `./build/register_test <host> <port>` — and swap your own
 server's key in for `TS2021_TAILSCALE_CONTROL_KEY`.

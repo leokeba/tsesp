@@ -31,6 +31,9 @@ jobs:
         run: |
           cmake -B build-cmake -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_C_FLAGS="-Wall -Wextra -Werror"
           cmake --build build-cmake
+      # node_probe needs the network to run, but it should keep compiling.
+      - name: Live probe compiles
+        run: make build/node_probe OPENSSL_PREFIX=/usr CC="${{ matrix.cc }} -Werror"
 
   sanitizers:
     name: make test (ASan + UBSan)

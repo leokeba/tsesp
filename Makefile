@@ -131,3 +131,9 @@ build/derp_test: host/derp_test.c host/openssl_io.c host/posix_io.c $(CORE)
 	$(CC) $(CFLAGS) -I$(OPENSSL_PREFIX)/include -o $@ host/derp_test.c \
 	  host/openssl_io.c host/posix_io.c $(CORE) \
 	  -L$(OPENSSL_PREFIX)/lib -lssl -lcrypto
+
+# The node engine against the real control plane, relays and peers.
+build/node_probe: | build
+build/node_probe: host/node_probe.c $(CORE)
+	$(CC) $(CFLAGS) -I$(OPENSSL_PREFIX)/include -o $@ host/node_probe.c $(CORE) \
+	  -L$(OPENSSL_PREFIX)/lib -lssl -lcrypto
