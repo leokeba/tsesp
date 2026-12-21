@@ -9,14 +9,15 @@ CORE := src/blake2s.c src/x25519.c src/poly1305.c src/chacha20poly1305.c src/ts2
         src/ts_io.c src/ts_noise_stream.c src/hpack.c src/hpack_tables.c \
         src/h2.c src/json_stream.c src/ts_netmap.c src/ts_control.c src/stun.c \
         src/nacl_box.c src/disco.c src/ts_path.c src/ts_client.c \
-        src/tsesp_selftest.c src/derp.c src/wireguard.c src/nat.c src/ts_ctl.c
+        src/tsesp_selftest.c src/derp.c src/wireguard.c src/nat.c src/ts_ctl.c \
+        src/ts_node.c src/ts_node_ctl.c src/ts_node_net.c
 
 # Offline known-answer tests. These are what `make test` runs.
 TESTS := build/selftest build/hpack_test build/json_test build/stun_test \
          build/nacl_test build/disco_test build/path_test build/client_test \
          build/nat_test \
          build/wireguard_test build/route_test build/ctl_test build/relay_test \
-         build/netmap_parse_test
+         build/netmap_parse_test build/node_test
 
 # Programs that talk to a real control server.
 LIVE  := build/ts2021_handshake build/register_test build/netmap_test build/h2_probe
@@ -65,6 +66,10 @@ build/wireguard_test: host/wireguard_test.c $(CORE)
 build/nat_test: | build
 build/nat_test: host/nat_test.c $(CORE)
 	$(CC) $(CFLAGS) -o $@ host/nat_test.c $(CORE)
+
+build/node_test: | build
+build/node_test: host/node_test.c $(CORE)
+	$(CC) $(CFLAGS) -o $@ host/node_test.c $(CORE)
 
 build/netmap_parse_test: | build
 build/netmap_parse_test: host/netmap_parse_test.c $(CORE)

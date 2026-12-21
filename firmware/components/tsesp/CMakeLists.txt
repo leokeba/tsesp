@@ -27,6 +27,9 @@ idf_component_register(
         "${TSESP_ROOT}/src/derp.c"
         "${TSESP_ROOT}/src/wireguard.c"
         "${TSESP_ROOT}/src/nat.c"
+        "${TSESP_ROOT}/src/ts_node.c"
+        "${TSESP_ROOT}/src/ts_node_ctl.c"
+        "${TSESP_ROOT}/src/ts_node_net.c"
         "${TSESP_ROOT}/src/tsesp_selftest.c"
     INCLUDE_DIRS
         "${TSESP_ROOT}/include"
