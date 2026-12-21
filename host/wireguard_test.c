@@ -265,6 +265,50 @@ int main(void) {
         B.on_unknown_peer = NULL;
     }
 
+    printf("one-sided sessions\n");
+    {
+        static wg_device X, Y;
+        static wg_peer X_peers[2], Y_peers[2];
+        static const uint8_t data[] = "\x45\x00\x00\x14 one way";
+        uint8_t x_priv[32], y_priv[32], hs[WG_INITIATION_SIZE];
+        int ix, iy;
+        rng_cb(NULL, x_priv, 32); x25519_clamp(x_priv);
+        rng_cb(NULL, y_priv, 32); x25519_clamp(y_priv);
+        wg_device_init(&X, x_priv, X_peers, 2); wire(&X);
+        wg_device_init(&Y, y_priv, Y_peers, 2); wire(&Y);
+        ix = wg_add_peer(&X, Y.static_pub);
+        iy = wg_add_peer(&Y, X.static_pub);
+        wg_create_initiation(&X, ix, hs);
+        wg_handle(&Y, hs, sizeof(hs), plain, sizeof(plain), &plain_len, resp, sizeof(resp), &reply_len);
+        wg_handle(&X, resp, reply_len, plain, sizeof(plain), &plain_len, reply, sizeof(reply), &reply_len);
+
+        // Y forgets the session, as a peer that reclaimed it would.
+        wg_remove_peer(&Y, iy);
+        wg_encrypt(&X, ix, data, sizeof(data), out, sizeof(out), &out_len);
+        clock_ms += WG_KEEPALIVE_MS + WG_REKEY_TIMEOUT_MS - 1000;
+        wg_encrypt(&X, ix, data, sizeof(data), out, sizeof(out), &out_len);
+        ok(!wg_needs_handshake(&X, ix), "data unanswered for 14 s: no handshake yet");
+        clock_ms += 2000;
+        ok(wg_needs_handshake(&X, ix), "for 16 s: a new handshake, though the keys are young");
+
+        // The same, with a peer that is listening and keeps quiet politely.
+        iy = wg_add_peer(&Y, X.static_pub);
+        wg_create_initiation(&X, ix, hs);
+        wg_handle(&Y, hs, sizeof(hs), plain, sizeof(plain), &plain_len, resp, sizeof(resp), &reply_len);
+        wg_handle(&X, resp, reply_len, plain, sizeof(plain), &plain_len, reply, sizeof(reply), &reply_len);
+        ok(!wg_needs_handshake(&X, ix), "the new handshake clears it");
+        wg_encrypt(&X, ix, data, sizeof(data), out, sizeof(out), &out_len);
+        wg_handle(&Y, out, out_len, plain, sizeof(plain), &plain_len, reply, sizeof(reply), &reply_len);
+        ok(!wg_keepalive_due(&Y, iy), "a receiver owes nothing at once");
+        clock_ms += WG_KEEPALIVE_MS;
+        ok(wg_keepalive_due(&Y, iy), "but a keepalive after 10 s of silence");
+        wg_keepalive(&Y, iy, out, sizeof(out), &out_len);
+        ok(!wg_keepalive_due(&Y, iy), "which settles it");
+        wg_handle(&X, out, out_len, plain, sizeof(plain), &plain_len, reply, sizeof(reply), &reply_len);
+        clock_ms += 10000;
+        ok(!wg_needs_handshake(&X, ix), "and keeps the sender from rehandshaking");
+    }
+
     printf("replayed initiations\n");
     {
         static wg_device X, Y;

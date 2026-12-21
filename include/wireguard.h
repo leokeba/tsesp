@@ -105,6 +105,14 @@ typedef struct {
 
     uint32_t tx_packets, rx_packets;
     uint32_t last_send_ms, last_recv_ms;
+
+    // WireGuard's two timers for a session that has gone one-sided. Data
+    // sent and nothing heard back for Keepalive-Timeout + Rekey-Timeout
+    // means the other side may have lost its keys: start a new handshake.
+    // Data received and nothing sent back for Keepalive-Timeout: send an
+    // empty packet, so the sender does not conclude the same about us.
+    uint8_t  unanswered, owe_keepalive;
+    uint32_t unanswered_since_ms, owe_keepalive_since_ms;
 } wg_peer;
 
 typedef struct {
@@ -142,6 +150,10 @@ void wg_remove_peer(wg_device *d, int idx);
 
 // True when this peer needs a (re)handshake before it can carry traffic.
 int  wg_needs_handshake(wg_device *d, int idx);
+
+// True when we received data and have sent nothing back for
+// WG_KEEPALIVE_MS: send wg_keepalive now.
+int  wg_keepalive_due(wg_device *d, int idx);
 int  wg_is_established(wg_device *d, int idx);
 
 // Builds a handshake initiation. `out` must hold WG_INITIATION_SIZE bytes.

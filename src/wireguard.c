@@ -171,6 +171,12 @@ int wg_needs_handshake(wg_device *d, int idx) {
         return (uint32_t)(t - p->handshake_started_ms) > wait;
     }
     if (p->state != WG_HS_ESTABLISHED) return 1;
+    // We have been talking into silence: the other side may have dropped
+    // its keys (rebooted, or reclaimed the session), and only a handshake
+    // tells it ours again. Either side may do this.
+    if (p->unanswered &&
+        (uint32_t)(t - p->unanswered_since_ms) > WG_KEEPALIVE_MS + WG_REKEY_TIMEOUT_MS)
+        return 1;
     // Only the side that started the last handshake rekeys, so both do not
     // fire at once.
     if (!p->initiator) return (uint32_t)(t - p->established_ms) > WG_REJECT_AFTER_MS;
@@ -267,6 +273,8 @@ static void begin_session(wg_device *d, wg_peer *p, int initiator) {
     p->state = WG_HS_ESTABLISHED;
     p->established_ms = now(d);
     p->hs_attempts = 0;
+    p->unanswered = 0;
+    p->owe_keepalive = 0;
     memset(out, 0, sizeof(out));
     memset(p->ck, 0, 32);
     memset(p->eph_priv, 0, 32);
@@ -507,8 +515,21 @@ int wg_encrypt(wg_device *d, int idx, const uint8_t *plain, size_t len,
     (*send_counter)++;
     p->tx_packets++;
     p->last_send_ms = now(d);
+    p->owe_keepalive = 0;
+    if (len > 0 && !p->unanswered) {
+        p->unanswered = 1;
+        p->unanswered_since_ms = p->last_send_ms;
+    }
     *out_len = WG_TRANSPORT_HEADER + len + WG_TAG_LEN;
     return 0;
+}
+
+int wg_keepalive_due(wg_device *d, int idx) {
+    wg_peer *p;
+    if (idx < 0 || idx >= d->max_peers) return 0;
+    p = &d->peers[idx];
+    return p->in_use && p->owe_keepalive &&
+           (uint32_t)(now(d) - p->owe_keepalive_since_ms) >= WG_KEEPALIVE_MS;
 }
 
 int wg_keepalive(wg_device *d, int idx, uint8_t *out, size_t out_cap, size_t *out_len) {
@@ -562,6 +583,11 @@ static int consume_transport(wg_device *d, const uint8_t *msg, size_t len,
         *plain_len = ctlen - WG_TAG_LEN;
         p->rx_packets++;
         p->last_recv_ms = now(d);
+        p->unanswered = 0;
+        if (*plain_len && !p->owe_keepalive) {
+            p->owe_keepalive = 1;
+            p->owe_keepalive_since_ms = p->last_recv_ms;
+        }
         return i;
     }
     return -1;
