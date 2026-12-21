@@ -4,23 +4,19 @@
 #define TS_CONTROL_H
 
 #include "ts_io.h"
-#include "ts2021.h"
-#include "ts_noise_stream.h"
-#include "h2.h"
+#include "ts_ctl.h"
 #include "ts_netmap.h"
 
 #define TS_AUTH_URL_MAX 256
 #define TS_ERROR_MAX    192
 #define TS_NAME_MAX     64
 
+// The blocking face of ts_ctl, for the host tools: each call pumps the
+// connection until its answer is in. The stream should be a blocking one.
 typedef struct {
-    ts_io           *raw;
-    ts_noise_stream  ns;
-    ts_io            stream;
-    h2_conn          h2;
-    char             host[80];
-    // From the server's optional early payload. Empty when it sent none.
-    char             node_key_challenge[80];
+    ts_io  *raw;
+    ts_ctl  ctl;
+    char    host[80];
 } ts_control;
 
 // Runs the whole bring-up on an already-connected TCP stream:

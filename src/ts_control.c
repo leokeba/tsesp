@@ -13,122 +13,75 @@ static void copy_field(char *dst, size_t cap, const char *v, size_t len) {
     dst[len] = '\0';
 }
 
-// ------------------------------------------------------- early payload
-
-// Right after the handshake the server sends either an HTTP/2 SETTINGS frame
-// or a 9-byte early-payload header: the 5-byte magic, then a big-endian
-// length, then that much JSON. Both are 9 bytes, so we read 9 and either
-// consume the payload or push the bytes back for the HTTP/2 layer.
-#define TS_EARLY_MAGIC "\xff\xff\xffTS"
-#define TS_EARLY_MAGIC_LEN 5
-#define TS_EARLY_MAX 512
-
-static void early_on_value(void *ctx, const char *path, const char *v, size_t len,
-                           json_type type, int truncated) {
-    ts_control *tc = (ts_control *)ctx;
-    (void)truncated;
-    if (type == JSON_STRING && strcmp(path, "nodeKeyChallenge") == 0)
-        copy_field(tc->node_key_challenge, sizeof(tc->node_key_challenge), v, len);
-}
-
-static int read_early_payload(ts_control *tc) {
-    uint8_t hdr[9];
-    uint32_t len;
-
-    if (ts_io_read_full(&tc->stream, hdr, sizeof(hdr)) != 0) return -1;
-    if (memcmp(hdr, TS_EARLY_MAGIC, TS_EARLY_MAGIC_LEN) != 0)
-        return ts_noise_stream_unread(&tc->ns, hdr, sizeof(hdr));
-
-    len = ((uint32_t)hdr[5] << 24) | ((uint32_t)hdr[6] << 16) |
-          ((uint32_t)hdr[7] << 8) | hdr[8];
-    if (len > TS_EARLY_MAX) return ts_io_skip(&tc->stream, len);
-
-    {
-        uint8_t buf[TS_EARLY_MAX];
-        json_stream js;
-        json_stream_cbs cbs;
-        if (ts_io_read_full(&tc->stream, buf, len) != 0) return -1;
-        cbs.on_value = early_on_value;
-        cbs.on_enter = NULL;
-        cbs.on_leave = NULL;
-        cbs.ctx = tc;
-        json_stream_init(&js, &cbs);
-        json_stream_feed(&js, buf, len);
-        json_stream_finish(&js);
-    }
-    return 0;
-}
-
-// ------------------------------------------------------------ HTTP upgrade
-
-// Reads the response head one byte at a time. Anything we over-read would be
-// the first bytes of the Noise response, so we must not over-read.
-static int read_http_head(ts_io *io, char *buf, size_t cap, size_t *len) {
-    size_t n = 0;
-    int state = 0;                     // counts the \r\n\r\n we have matched
-
-    while (n + 1 < cap) {
-        uint8_t c;
-        if (ts_io_read_full(io, &c, 1) != 0) return -1;
-        buf[n++] = (char)c;
-        if ((state == 0 || state == 2) && c == '\r') state++;
-        else if ((state == 1 || state == 3) && c == '\n') state++;
-        else state = (c == '\r') ? 1 : 0;
-        if (state == 4) { buf[n] = '\0'; *len = n; return 0; }
-    }
-    return -1;
-}
+// ------------------------------------------------------------- connection
 
 int ts_control_connect(ts_control *tc, ts_io *raw, const char *host,
                        const uint8_t machine_priv[32],
                        const uint8_t control_pub[32],
                        const uint8_t eph_priv[32]) {
-    uint8_t init[TS2021_INIT_LEN], resp[TS2021_RESP_LEN];
-    char b64[((TS2021_INIT_LEN + 2) / 3) * 4 + 1];
-    char req[512];
-    char head[512];
-    size_t head_len;
-    ts2021_handshake hs;
-    ts2021_conn conn;
-    int n, rc;
-
     memset(tc, 0, sizeof(*tc));
     tc->raw = raw;
     snprintf(tc->host, sizeof(tc->host), "%s", host);
-
-    if (ts2021_handshake_start(&hs, machine_priv, control_pub,
-                               TS2021_PROTOCOL_VERSION, eph_priv, init) != 0)
+    if (ts_ctl_init(&tc->ctl, raw, host, machine_priv, control_pub, eph_priv) != 0)
         return -1;
-    if (ts2021_base64(b64, sizeof(b64), init, sizeof(init)) == 0) return -1;
 
-    n = snprintf(req, sizeof(req),
-                 "POST /ts2021 HTTP/1.1\r\n"
-                 "Host: %s\r\n"
-                 "Upgrade: tailscale-control-protocol\r\n"
-                 "Connection: upgrade\r\n"
-                 "X-Tailscale-Handshake: %s\r\n"
-                 "Content-Length: 0\r\n"
-                 "\r\n", host, b64);
-    if (n < 0 || (size_t)n >= sizeof(req)) return -1;
-    if (raw->write(raw->ctx, (const uint8_t *)req, (size_t)n) < 0) return -1;
-
-    if (read_http_head(raw, head, sizeof(head), &head_len) != 0) return -1;
-    if (strncmp(head, "HTTP/1.1 101", 12) != 0) return -2;
-
-    if (ts_io_read_full(raw, resp, sizeof(resp)) != 0) return -1;
-    if (resp[0] == TS2021_MSG_ERROR) return -3;
-
-    rc = ts2021_handshake_finish(&hs, resp, &conn);
-    if (rc != 0) return -4;
-
-    ts_noise_stream_init(&tc->ns, raw, &conn, &tc->stream);
-
-    rc = read_early_payload(tc);
-    if (rc != 0) return -5;
-
-    rc = h2_connect(&tc->h2, &tc->stream);
-    if (rc != 0) return -100 + rc;
+    while (!ts_ctl_ready(&tc->ctl)) {
+        int rc = ts_ctl_pump(&tc->ctl, 4);
+        if (rc >= 0) continue;
+        switch (rc) {
+        case TS_CTL_ERR_UPGRADE:   return -2;
+        case TS_CTL_ERR_REFUSED:   return -3;
+        case TS_CTL_ERR_HANDSHAKE: return -4;
+        case TS_CTL_ERR_H2:        return -100 + tc->ctl.h2_err;
+        default:                   return -1;
+        }
+    }
     return 0;
+}
+
+// One request, pumped until its stream ends.
+typedef struct {
+    int (*on_data)(void *ctx, const uint8_t *data, size_t len);
+    void *ctx;
+    int   done, status, err;
+} wait_ctx;
+
+static int wait_on_data(void *ctx, const uint8_t *data, size_t len) {
+    wait_ctx *w = (wait_ctx *)ctx;
+    return w->on_data ? w->on_data(w->ctx, data, len) : 0;
+}
+
+static void wait_on_end(void *ctx, int status, int err) {
+    wait_ctx *w = (wait_ctx *)ctx;
+    w->done = 1;
+    w->status = status;
+    w->err = err;
+}
+
+static int run_request(ts_control *tc, const char *path,
+                       const uint8_t *body, size_t len,
+                       int (*on_data)(void *, const uint8_t *, size_t), void *ctx,
+                       int *out_status) {
+    h2_stream_cbs cb;
+    wait_ctx w;
+    int id;
+
+    memset(&w, 0, sizeof(w));
+    w.on_data = on_data;
+    w.ctx = ctx;
+    cb.on_header = NULL;
+    cb.on_data = wait_on_data;
+    cb.on_end = wait_on_end;
+    cb.ctx = &w;
+
+    id = ts_ctl_request(&tc->ctl, path, body, len, &cb);
+    if (id < 0) return id;
+    while (!w.done) {
+        // A failed connection ends the stream through on_end.
+        if (ts_ctl_pump(&tc->ctl, 4) < 0 && !w.done) return H2_ERR_IO;
+    }
+    if (out_status) *out_status = w.status;
+    return w.err;
 }
 
 // ---------------------------------------------------------------- register
@@ -260,9 +213,8 @@ int ts_control_register(ts_control *tc, const ts_register_req *req,
     cbs.ctx = &rctx;
     json_stream_init(&js, &cbs);
 
-    rc = h2_request(&tc->h2, "POST", "https", tc->host, "/machine/register",
-                    "application/json", (const uint8_t *)body, (size_t)n,
-                    NULL, reg_on_data, &rctx, &status);
+    rc = run_request(tc, "/machine/register", (const uint8_t *)body, (size_t)n,
+                     reg_on_data, &rctx, &status);
     resp->http_status = status;
 
     // Surface whatever the server said, whether or not it was JSON.
@@ -384,9 +336,8 @@ int ts_control_map(ts_control *tc, const ts_map_req *req,
     memset(&mctx, 0, sizeof(mctx));
     mctx.parser = parser;
 
-    rc = h2_request(&tc->h2, "POST", "https", tc->host, "/machine/map",
-                    "application/json", (const uint8_t *)body, (size_t)n,
-                    NULL, map_on_data, &mctx, &status);
+    rc = run_request(tc, "/machine/map", (const uint8_t *)body, (size_t)n,
+                     map_on_data, &mctx, &status);
     if (out_status) *out_status = status;
     // Stopping on purpose is a normal end to a streaming fetch, not a failure.
     if (mctx.stopped && rc == H2_ERR_ABORTED) rc = 0;
@@ -412,9 +363,8 @@ int ts_control_update_endpoints(ts_control *tc, const ts_map_req *req,
     memset(&mctx, 0, sizeof(mctx));
     mctx.parser = &throwaway;
 
-    rc = h2_request(&tc->h2, "POST", "https", tc->host, "/machine/map",
-                    "application/json", (const uint8_t *)body, (size_t)n,
-                    NULL, map_on_data, &mctx, &status);
+    rc = run_request(tc, "/machine/map", (const uint8_t *)body, (size_t)n,
+                     map_on_data, &mctx, &status);
     if (out_status) *out_status = status;
     if (rc != 0) return rc;
     return status == 200 ? 0 : -10;

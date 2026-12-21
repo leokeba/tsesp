@@ -18,6 +18,7 @@ idf_component_register(
         "${TSESP_ROOT}/src/h2.c"
         "${TSESP_ROOT}/src/json_stream.c"
         "${TSESP_ROOT}/src/ts_netmap.c"
+        "${TSESP_ROOT}/src/ts_ctl.c"
         "${TSESP_ROOT}/src/ts_control.c"
         "${TSESP_ROOT}/src/stun.c"
         "${TSESP_ROOT}/src/disco.c"

@@ -79,7 +79,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     printf("noise + h2  : up (peer max frame %u, window %u)\n",
-           tc.h2.peer_max_frame, tc.h2.peer_initial_window);
+           tc.ctl.h2.peer_max_frame, tc.ctl.h2.peer_initial_window);
 
     memset(&req, 0, sizeof(req));
     req.node_pub = node_pub;

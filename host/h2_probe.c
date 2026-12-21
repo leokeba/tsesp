@@ -4,6 +4,7 @@
 #include <string.h>
 #include "posix_io.h"
 #include "ts_control.h"
+#include "ts_noise_stream.h"
 #include "tscrypto.h"
 
 #define H2_PREFACE "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
