@@ -93,11 +93,19 @@ static void initial_state(uint8_t ck[32], uint8_t h[32]) {
 
 void wg_device_init(wg_device *d, const uint8_t static_priv[32],
                     wg_peer *peers, int max_peers) {
+    uint8_t pub[32];
+    x25519_base(pub, static_priv);
+    wg_device_init_pub(d, static_priv, pub, peers, max_peers);
+}
+
+void wg_device_init_pub(wg_device *d, const uint8_t static_priv[32],
+                        const uint8_t static_pub[32],
+                        wg_peer *peers, int max_peers) {
     d->peers = peers;
     d->max_peers = peers ? max_peers : 0;
     if (peers && max_peers > 0) memset(peers, 0, sizeof(*peers) * (size_t)max_peers);
     memcpy(d->static_priv, static_priv, 32);
-    x25519_base(d->static_pub, d->static_priv);
+    memcpy(d->static_pub, static_pub, 32);
     mac1_key_for(d->static_pub, d->mac1_key);
     memset(d->last_sent_ts, 0, sizeof(d->last_sent_ts));
 }

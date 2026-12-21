@@ -381,6 +381,8 @@ void node_finish_logout(ts_node *n) {
     memset(n->machine_priv, 0, 32);
     memset(n->node_priv, 0, 32);
     memset(n->disco_priv, 0, 32);
+    memset(n->node_pub, 0, 32);
+    memset(n->disco_pub, 0, 32);
     n->have_keys = 0;
     n->registered = 0;
     n->logout_wanted = 0;

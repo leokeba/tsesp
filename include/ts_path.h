@@ -110,6 +110,13 @@ int  ts_path_init(ts_path_engine *e, const ts_path_env *env,
                   const uint8_t disco_priv[32], const uint8_t node_pub[32],
                   ts_path_peer *peers, int max_peers);
 
+// The same for a caller that already holds the disco public key, which saves
+// the X25519 that deriving it costs. It must belong to `disco_priv`.
+int  ts_path_init_pub(ts_path_engine *e, const ts_path_env *env,
+                      const uint8_t disco_priv[32], const uint8_t disco_pub[32],
+                      const uint8_t node_pub[32],
+                      ts_path_peer *peers, int max_peers);
+
 // Adds or updates a peer. Returns the peer index, or -1 if the table is full.
 int  ts_path_add_peer(ts_path_engine *e, uint64_t id,
                       const uint8_t disco_pub[32], const uint8_t node_pub[32],

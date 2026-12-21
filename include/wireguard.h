@@ -143,6 +143,12 @@ typedef struct {
 void wg_device_init(wg_device *d, const uint8_t static_priv[32],
                     wg_peer *peers, int max_peers);
 
+// The same for a caller that already holds the public key, which saves the
+// X25519 that deriving it costs. `static_pub` must belong to `static_priv`.
+void wg_device_init_pub(wg_device *d, const uint8_t static_priv[32],
+                        const uint8_t static_pub[32],
+                        wg_peer *peers, int max_peers);
+
 // Returns the peer index, or -1 if the table is full or the key is unusable.
 int  wg_add_peer(wg_device *d, const uint8_t remote_static[32]);
 int  wg_find_peer(const wg_device *d, const uint8_t remote_static[32]);

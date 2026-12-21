@@ -10,6 +10,15 @@ static uint32_t since(uint32_t now_ms, uint32_t then_ms) { return now_ms - then_
 int ts_path_init(ts_path_engine *e, const ts_path_env *env,
                  const uint8_t disco_priv[32], const uint8_t node_pub[32],
                  ts_path_peer *peers, int max_peers) {
+    uint8_t pub[32];
+    x25519_base(pub, disco_priv);
+    return ts_path_init_pub(e, env, disco_priv, pub, node_pub, peers, max_peers);
+}
+
+int ts_path_init_pub(ts_path_engine *e, const ts_path_env *env,
+                     const uint8_t disco_priv[32], const uint8_t disco_pub[32],
+                     const uint8_t node_pub[32],
+                     ts_path_peer *peers, int max_peers) {
     memset(e, 0, sizeof(*e));
     if (!peers || max_peers <= 0) return -1;
     memset(peers, 0, sizeof(*peers) * (size_t)max_peers);
@@ -17,7 +26,7 @@ int ts_path_init(ts_path_engine *e, const ts_path_env *env,
     e->max_peers = max_peers;
     e->env = *env;
     memcpy(e->disco_priv, disco_priv, 32);
-    x25519_base(e->disco_pub, e->disco_priv);
+    memcpy(e->disco_pub, disco_pub, 32);
     if (node_pub) memcpy(e->node_pub, node_pub, 32);
     return 0;
 }

@@ -865,7 +865,7 @@ static void reset_data_path(ts_node *n) {
     // So is the last timestamp we sent: a handshake in the same second as
     // one before the reset must still be newer, or the peer refuses it.
     memcpy(sent_ts, n->wg.last_sent_ts, sizeof(sent_ts));
-    wg_device_init(&n->wg, n->node_priv, n->wg_peers, n->lim.max_sessions);
+    wg_device_init_pub(&n->wg, n->node_priv, n->node_pub, n->wg_peers, n->lim.max_sessions);
     memcpy(n->wg.last_sent_ts, sent_ts, sizeof(sent_ts));
     n->wg.now_ms = cb_now;
     n->wg.random = cb_random;
@@ -879,7 +879,8 @@ static void reset_data_path(ts_node *n) {
     env.random = cb_random;
     env.on_path_change = cb_path_change;
     env.ctx = n;
-    ts_path_init(&n->path, &env, n->disco_priv, n->node_pub, n->path_peers, n->lim.max_sessions);
+    ts_path_init_pub(&n->path, &env, n->disco_priv, n->disco_pub, n->node_pub,
+                     n->path_peers, n->lim.max_sessions);
 
     for (i = 0; i < n->lim.max_sessions; i++) {
         n->sessions[i].peer = -1;
