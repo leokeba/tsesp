@@ -25,6 +25,12 @@ jobs:
       # unnoticed; CLAUDE.md asks for format warnings to be treated as fatal.
       - name: Offline suite
         run: make test CC="${{ matrix.cc }} -Werror"
+      # The root CMakeLists.txt is how other projects take the library; the
+      # Makefile keeps its own source list, so build this one too.
+      - name: Library through CMake
+        run: |
+          cmake -B build-cmake -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_C_FLAGS="-Wall -Wextra -Werror"
+          cmake --build build-cmake
 
   sanitizers:
     name: make test (ASan + UBSan)

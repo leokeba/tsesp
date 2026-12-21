@@ -1,5 +1,6 @@
 # Build output
 build/
+build-cmake/
 
 # Device identity: machine key, node key and disco key in the clear.
 # Anything holding these can act as this node on the tailnet.
