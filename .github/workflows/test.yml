@@ -1,0 +1,56 @@
+name: Test
+
+# The offline suite on every push and pull request, plus a firmware compile.
+# release.yml builds the image only when a release is cut, which is too late
+# to learn that a header moved between ESP-IDF versions.
+on:
+  push:
+  pull_request:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    name: make test (${{ matrix.cc }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+      # The Makefile does not use -Werror, so a new warning would pass
+      # unnoticed; CLAUDE.md asks for format warnings to be treated as fatal.
+      - name: Offline suite
+        run: make test CC="${{ matrix.cc }} -Werror"
+
+  sanitizers:
+    name: make test (ASan + UBSan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Offline suite under sanitizers
+        run: make test CC="gcc -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all"
+
+  firmware:
+    name: firmware (ESP-IDF ${{ matrix.idf }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # v5.3.1 is what the project targets; release-v6.1 is what TesserKIT
+        # builds against.
+        idf: [v5.3.1, release-v6.1]
+    steps:
+      - uses: actions/checkout@v4
+      # sdkconfig is gitignored; see the sdkconfig trap in CLAUDE.md.
+      - name: Remove any stale sdkconfig
+        run: rm -f firmware/sdkconfig
+      - name: Build
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: ${{ matrix.idf }}
+          target: esp32
+          path: firmware
