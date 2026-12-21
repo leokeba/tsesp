@@ -1253,6 +1253,16 @@ int main(void) {
     ok(W.logout_calls == 1 && W.nodes[0].logged_out, "control was told");
     ok(W.hosts[0].blob_len == 0 && W.hosts[0].ev[TS_NODE_EV_LOGGED_OUT] == 1,
        "the state was erased and LOGGED_OUT raised");
+    {
+        ts_node_status st = status_of(0);
+        ts_node_peer_info pi;
+        ts_node_ip ip;
+        ok(st.peers_known == 0 && st.sessions == 0 && st.relay_region == 0 &&
+           !st.has_addr && !st.has_public && st.name[0] == 0 && st.tailnet[0] == 0 &&
+           st.key_expiry == 0 && ts_node_peer_at(W.hosts[0].n, 0, &pi) < 0 &&
+           ts_node_resolve(W.hosts[0].n, "bob", &ip) < 0,
+           "and nothing of the old identity is left to report or resolve");
+    }
 
     for (i = 0; i < MAX_HOSTS; i++) free(W.hosts[i].mem);
     printf("\n%s\n", fails ? "NODE TESTS FAILED" : "all node tests passed");

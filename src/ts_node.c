@@ -362,6 +362,7 @@ int ts_node_logout(ts_node *n, uint32_t now_ms) {
 // Called by ts_node_ctl.c once control has the logout, or gave up on it.
 void node_finish_logout(ts_node *n) {
     ts_node_event ev;
+    int i;
     node_ctl_close(n);
     node_net_close(n);
     if (n->cfg.cb.state_save) n->cfg.cb.state_save(n->cfg.cb.ctx, NULL, 0);
@@ -375,6 +376,13 @@ void node_finish_logout(ts_node *n) {
     n->started = 0;
     n->have_netmap = 0;
     lose_address(n);
+    // The peers, relays, name and expiry belonged to the identity that just
+    // left; status and resolve must not keep answering for it.
+    node_net_init(n);
+    n->name[0] = '\0';
+    n->tailnet[0] = '\0';
+    n->key_expiry = 0;
+    for (i = 0; i < n->nroutes; i++) n->route_approved[i] = -1;
     memset(&ev, 0, sizeof(ev));
     ev.kind = TS_NODE_EV_LOGGED_OUT;
     node_event(n, &ev);
