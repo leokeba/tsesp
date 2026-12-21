@@ -876,6 +876,11 @@ static void stun_reply(const dgram *d) {
     uint8_t r[32];
     ts_node_ip src;
     uint16_t xport = 41641 ^ 0x2112;
+    // Tailscale's STUN servers drop a binding request without SOFTWARE
+    // "tailnode" and a FINGERPRINT; so does this one.
+    if (d->len != 40 || memcmp(d->data + 20, "\x80\x22\x00\x08tailnode", 12) != 0 ||
+        d->data[32] != 0x80 || d->data[33] != 0x28)
+        return;
     memset(r, 0, sizeof(r));
     r[0] = 0x01; r[1] = 0x01; r[2] = 0; r[3] = 12;
     memcpy(r + 4, d->data + 4, 16);                 // cookie + txid

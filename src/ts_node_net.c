@@ -351,7 +351,7 @@ void node_update_endpoints(ts_node *n) {
 
 static void stun_tick(ts_node *n) {
     const ts_derp_region *pick = NULL;
-    uint8_t req[STUN_HEADER_LEN], ip[16];
+    uint8_t req[STUN_REQUEST_LEN], ip[16];
     int i, k = 0;
 
     if (n->stun_inflight) {

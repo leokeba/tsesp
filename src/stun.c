@@ -8,17 +8,47 @@
 
 #define ATTR_MAPPED_ADDRESS     0x0001
 #define ATTR_XOR_MAPPED_ADDRESS 0x0020
+#define ATTR_SOFTWARE           0x8022
+#define ATTR_FINGERPRINT        0x8028
+
+#define FINGERPRINT_XOR 0x5354554eu     // "STUN", RFC 8489 section 14.7
 
 static const uint8_t kMagicCookie[4] = { 0x21, 0x12, 0xa4, 0x42 };
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
 static void     wr16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
 
-void stun_build_request(uint8_t out[STUN_HEADER_LEN], const uint8_t txid[STUN_TXID_LEN]) {
+// CRC-32 (IEEE 802.3, as zlib computes it), bit by bit: it runs over 32
+// bytes every few minutes, so a table would be wasted memory.
+static uint32_t crc32_ieee(const uint8_t *p, size_t n) {
+    uint32_t c = 0xffffffffu;
+    size_t i;
+    int k;
+    for (i = 0; i < n; i++) {
+        c ^= p[i];
+        for (k = 0; k < 8; k++) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+void stun_build_request(uint8_t out[STUN_REQUEST_LEN], const uint8_t txid[STUN_TXID_LEN]) {
+    uint32_t fp;
     wr16(out, STUN_BINDING_REQUEST);
-    wr16(out + 2, 0);                       // no attributes
+    wr16(out + 2, STUN_REQUEST_LEN - STUN_HEADER_LEN);
     memcpy(out + 4, kMagicCookie, 4);
     memcpy(out + 8, txid, STUN_TXID_LEN);
+    wr16(out + 20, ATTR_SOFTWARE);
+    wr16(out + 22, 8);
+    memcpy(out + 24, "tailnode", 8);
+    // The fingerprint covers everything before it, with the length field
+    // already counting the fingerprint attribute itself.
+    fp = crc32_ieee(out, 32) ^ FINGERPRINT_XOR;
+    wr16(out + 32, ATTR_FINGERPRINT);
+    wr16(out + 34, 4);
+    out[36] = (uint8_t)(fp >> 24);
+    out[37] = (uint8_t)(fp >> 16);
+    out[38] = (uint8_t)(fp >> 8);
+    out[39] = (uint8_t)fp;
 }
 
 int stun_looks_like_stun(const uint8_t *buf, size_t len) {

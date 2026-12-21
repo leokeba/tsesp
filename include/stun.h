@@ -10,12 +10,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define STUN_HEADER_LEN 20
-#define STUN_TXID_LEN   12
+#define STUN_HEADER_LEN  20
+#define STUN_TXID_LEN    12
+#define STUN_REQUEST_LEN 40
 
-// Fills a 20-byte binding request. `txid` must be 12 random bytes; keep it to
-// match the response.
-void stun_build_request(uint8_t out[STUN_HEADER_LEN], const uint8_t txid[STUN_TXID_LEN]);
+// Fills a binding request. `txid` must be 12 random bytes; keep it to match
+// the response. The request carries SOFTWARE "tailnode" and a FINGERPRINT,
+// as Tailscale's own client sends it: Tailscale's STUN servers silently drop
+// a binding request without them, while other STUN servers accept either.
+void stun_build_request(uint8_t out[STUN_REQUEST_LEN], const uint8_t txid[STUN_TXID_LEN]);
 
 // True if the datagram looks like STUN rather than WireGuard or DISCO.
 int stun_looks_like_stun(const uint8_t *buf, size_t len);

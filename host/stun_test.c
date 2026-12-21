@@ -80,7 +80,7 @@ static void test_vector(void) {
 
 static void test_live(const char *host, const char *port_s) {
     struct addrinfo hints, *res;
-    uint8_t req[STUN_HEADER_LEN], txid[STUN_TXID_LEN], buf[512], addr[16];
+    uint8_t req[STUN_REQUEST_LEN], txid[STUN_TXID_LEN], buf[512], addr[16];
     int fd, is_ipv6 = 0;
     uint16_t port = 0;
     ssize_t n;
@@ -120,9 +120,41 @@ static void test_live(const char *host, const char *port_s) {
     close(fd);
 }
 
+// The request Tailscale's client sends: SOFTWARE "tailnode", then a
+// FINGERPRINT. The expected bytes come from Python's zlib.crc32, not from
+// this code.
+static void test_request(void) {
+    static const char *want_hex =
+        "00010014" "2112a442" "0102030405060708090a0b0c"
+        "8022 0008" "7461696c 6e6f6465"                   // SOFTWARE "tailnode"
+        "8028 0004 b32c370f";                             // FINGERPRINT
+    uint8_t want[STUN_REQUEST_LEN], got[STUN_REQUEST_LEN], txid[STUN_TXID_LEN];
+    int i;
+
+    printf("binding request\n");
+    for (i = 0; i < STUN_TXID_LEN; i++) txid[i] = (uint8_t)(i + 1);
+    if (unhex(want_hex, want, sizeof(want)) != sizeof(want)) {
+        printf("  FAIL bad vector\n");
+        fails++;
+        return;
+    }
+    stun_build_request(got, txid);
+    if (memcmp(got, want, sizeof(want)) != 0) {
+        printf("  FAIL request bytes differ from Tailscale's\n");
+        fails++;
+    } else {
+        printf("  ok   SOFTWARE and FINGERPRINT match Tailscale's request\n");
+    }
+    if (!stun_looks_like_stun(got, sizeof(got))) {
+        printf("  FAIL our own request does not look like STUN\n");
+        fails++;
+    }
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     test_vector();
+    test_request();
     // Tailscale's own DERP nodes answer STUN here, which is what the ESP32
     // will use once it has a DERP map.
     test_live(argc > 1 ? argv[1] : "derp1.tailscale.com", argc > 2 ? argv[2] : "3478");

@@ -262,7 +262,7 @@ static const struct { const char *host; const char *port; } kStunServers[] = {
 static void stun_send(void) {
     static int which;
     struct addrinfo hints, *res;
-    uint8_t req[STUN_HEADER_LEN];
+    uint8_t req[STUN_REQUEST_LEN];
 
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_INET;
