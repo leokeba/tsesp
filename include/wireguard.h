@@ -81,6 +81,13 @@ typedef struct {
     uint8_t  state;
     uint32_t handshake_started_ms;
 
+    // TAI64N of the newest initiation this peer sent us. One that is not
+    // newer is a replay and is refused: answering it would throw away the
+    // live session for a handshake nobody can finish. Zero until the first;
+    // a caller that evicts idle peers can carry it across wg_remove_peer and
+    // wg_add_peer to keep the protection for them too.
+    uint8_t  last_timestamp[12];
+
     // Live session.
     uint8_t  send_key[32], recv_key[32];
     uint64_t send_counter;
@@ -118,6 +125,9 @@ typedef struct {
     // sessions only for peers in use lets an idle peer start one.
     int (*on_unknown_peer)(void *ctx, const uint8_t remote_static[32]);
     void *ctx;
+    // The last TAI64N we sent, so two initiations in the same second still
+    // carry increasing timestamps; peers refuse one that is not newer.
+    uint8_t last_sent_ts[12];
 } wg_device;
 
 // `peers` is the caller's table of `max_peers` entries; it must outlive the

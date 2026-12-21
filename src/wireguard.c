@@ -99,6 +99,7 @@ void wg_device_init(wg_device *d, const uint8_t static_priv[32],
     memcpy(d->static_priv, static_priv, 32);
     x25519_base(d->static_pub, d->static_priv);
     mac1_key_for(d->static_pub, d->mac1_key);
+    memset(d->last_sent_ts, 0, sizeof(d->last_sent_ts));
 }
 
 int wg_find_peer(const wg_device *d, const uint8_t remote_static[32]) {
@@ -221,6 +222,13 @@ int wg_create_initiation(wg_device *d, int idx, uint8_t *out) {
         int i;
         for (i = 0; i < 8; i++) ts[i] = (uint8_t)(secs >> (56 - 8 * i));
         memset(ts + 8, 0, 4);       // nanoseconds; whole seconds are enough
+        // ...unless a retry or a second peer lands in the same second: the
+        // nanoseconds then count up from the last one sent.
+        if (memcmp(ts, d->last_sent_ts, 12) <= 0) {
+            memcpy(ts, d->last_sent_ts, 12);
+            for (i = 11; i >= 8 && ++ts[i] == 0; i--) {}
+        }
+        memcpy(d->last_sent_ts, ts, 12);
     }
     chacha20poly1305_seal(out + 88, key, kZeroNonce, ts, 12, p->h, 32);
     mix_hash(p->h, out + 88, 28);
@@ -351,6 +359,11 @@ static int consume_initiation(wg_device *d, const uint8_t *msg, size_t len,
     kdf2(ck, key, p->precomputed_ss, 32);
     if (chacha20poly1305_open(ts, key, kZeroNonce, msg + 88, 28, h, 32) != 0) return -2;
     mix_hash(h, msg + 88, 28);
+
+    // Big-endian seconds then nanoseconds, so bytewise order is time order.
+    // Checked before anything about the peer changes.
+    if (memcmp(ts, p->last_timestamp, 12) <= 0) return -4;
+    memcpy(p->last_timestamp, ts, 12);
 
     // Now the response.
     d->random(d->ctx, eph_priv, 32);

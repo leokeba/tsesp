@@ -265,6 +265,47 @@ int main(void) {
         B.on_unknown_peer = NULL;
     }
 
+    printf("replayed initiations\n");
+    {
+        static wg_device X, Y;
+        static wg_peer X_peers[2], Y_peers[2];
+        static const uint8_t packet[] = "\x45\x00\x00\x14 after the replay";
+        uint8_t x_priv[32], y_priv[32], first[WG_INITIATION_SIZE],
+                older[WG_INITIATION_SIZE], newer[WG_INITIATION_SIZE];
+        int ix, iy;
+        rng_cb(NULL, x_priv, 32); x25519_clamp(x_priv);
+        rng_cb(NULL, y_priv, 32); x25519_clamp(y_priv);
+        wg_device_init(&X, x_priv, X_peers, 2); wire(&X);
+        wg_device_init(&Y, y_priv, Y_peers, 2); wire(&Y);
+        ix = wg_add_peer(&X, Y.static_pub);
+        iy = wg_add_peer(&Y, X.static_pub);
+
+        wg_create_initiation(&X, ix, first);
+        rc = wg_handle(&Y, first, sizeof(first), plain, sizeof(plain), &plain_len,
+                       resp, sizeof(resp), &reply_len);
+        wg_handle(&X, resp, reply_len, plain, sizeof(plain), &plain_len,
+                  reply, sizeof(reply), &reply_len);
+        ok(rc == iy && wg_is_established(&X, ix), "a session to replay against");
+
+        rc = wg_handle(&Y, first, sizeof(first), plain, sizeof(plain), &plain_len,
+                       resp, sizeof(resp), &reply_len);
+        ok(rc == -4 && reply_len == 0, "the same initiation again is refused, unanswered");
+        wg_encrypt(&X, ix, packet, sizeof(packet), out, sizeof(out), &out_len);
+        rc = wg_handle(&Y, out, out_len, plain, sizeof(plain), &plain_len,
+                       reply, sizeof(reply), &reply_len);
+        ok(rc == iy && plain_len == sizeof(packet), "and the live session is untouched");
+
+        // The clock has not moved: whole seconds alone would tie here.
+        wg_create_initiation(&X, ix, older);
+        wg_create_initiation(&X, ix, newer);
+        rc = wg_handle(&Y, newer, sizeof(newer), plain, sizeof(plain), &plain_len,
+                       resp, sizeof(resp), &reply_len);
+        ok(rc == iy && reply_len == WG_RESPONSE_SIZE, "a retry in the same second is accepted");
+        rc = wg_handle(&Y, older, sizeof(older), plain, sizeof(plain), &plain_len,
+                       resp, sizeof(resp), &reply_len);
+        ok(rc == -4, "one older than the newest seen is refused");
+    }
+
     printf("table size is the caller's\n");
     {
         static wg_device T;
