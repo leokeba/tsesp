@@ -110,12 +110,14 @@ static int evict_slot(ts_path_peer *p, uint8_t score) {
 static int add_candidate(ts_path_engine *e, ts_path_peer *p,
                          const uint8_t ip[16], uint16_t port,
                          uint8_t score, int discovered) {
-    static const uint8_t zero[16] = {0};
+    uint8_t v4[4];
     int i, slot;
 
-    // Messages relayed through DERP arrive with no source address. They are
-    // still worth reading; they are not worth probing.
-    if (port == 0 || memcmp(ip, zero, 16) == 0) return -1;
+    // Only IPv4 can be sent to. An address that cannot would never leave
+    // UNTRIED: a ping sealed for nothing on every tick, and a slot lost to
+    // it. This also covers messages relayed through DERP, which arrive with
+    // no source address: worth reading, not worth probing.
+    if (port == 0 || !disco_is_ipv4_mapped(ip, v4) || !v4[0]) return -1;
 
     for (i = 0; i < p->npaths; i++) {
         if (path_matches(&p->paths[i], ip, port)) {

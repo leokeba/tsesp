@@ -124,6 +124,41 @@ int main(void) {
         }
     }
 
+    printf("IPv6 adayları atlanıyor mu\n");
+    {
+        sim_net net;
+        int a, b, pi;
+        uint8_t inner[DISCO_MAX_INNER], pkt[256], nonce[NACL_NONCE_LEN] = {7};
+        uint8_t eps[2][16] = {{0x20, 0x01, 0x0d, 0xb8}}, src[16] = {0};
+        uint16_t ports[2] = {41641, 41641};
+        size_t ilen = 0, plen = 0;
+        ts_path_engine *e;
+        uint32_t tx;
+
+        sim_net_init(&net, 15);
+        a = sim_add_host(&net, "A", "78.190.240.153", 41641, NULL);
+        b = sim_add_host(&net, "B", "85.106.118.217", 41641, NULL);
+        sim_start(&net);
+        e = &net.hosts[a].eng;
+        pi = ts_path_add_peer(e, (uint64_t)(b + 1), net.hosts[b].disco_pub,
+                              net.hosts[b].node_pub, 0);
+
+        // A call-me-maybe through the relay, naming one IPv6 address and one
+        // IPv4 address where nobody answers.
+        sim_v4(eps[1], "10.99.99.99");
+        disco_build_call_me_maybe(inner, sizeof(inner), &ilen,
+                                  (const uint8_t (*)[16])eps, ports, 2);
+        disco_seal(pkt, sizeof(pkt), &plen, net.hosts[b].disco_pub,
+                   e->peers[pi].shared, nonce, inner, ilen);
+        ok(ts_path_on_datagram(e, src, 0, pkt, plen) == 1, "call-me-maybe okundu");
+        ok(e->peers[pi].npaths == 1 && disco_is_ipv4_mapped(e->peers[pi].paths[0].ip, NULL),
+           "yalnızca IPv4 adayı tutuldu");
+        ok(ts_path_add_candidate(e, pi, eps[0], 41641, 3) == -1, "IPv6 adayı reddedildi");
+        tx = net.hosts[a].tx_count;
+        sim_run(&net, 1000);
+        ok(net.hosts[a].tx_count == tx, "her tick'te yeniden ping atılmıyor");
+    }
+
     printf("kurulan yol canlı tutuluyor mu\n");
     {
         sim_net net;
