@@ -1,0 +1,19 @@
+menu "tsesp"
+
+    config TSESP_CRYPTO_IRAM
+        bool "Run the tunnel's packet cipher from internal RAM"
+        default n
+        help
+            Places ChaCha20-Poly1305, which runs over every tunnel packet,
+            in internal RAM instead of flash, so that a cache miss does not
+            stall it.
+
+            Costs about 3 KB. On an ESP32-S3 that comes out of the heap; on
+            a classic ESP32 it comes out of the separate IRAM region.
+
+            Measured on an ESP32-S3 at 160 MHz, during a download through
+            the tunnel: sealing a full packet took 567 us instead of 800 to
+            1000 us. Throughput did not change, because the cipher was not
+            what limited it. Not measured on a classic ESP32.
+
+endmenu

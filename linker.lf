@@ -1,0 +1,10 @@
+# See TSESP_CRYPTO_IRAM in Kconfig. Placed here rather than with section
+# attributes so that src/ stays free of anything ESP-specific.
+[mapping:tsesp]
+archive: libtsesp.a
+entries:
+    if TSESP_CRYPTO_IRAM = y:
+        chacha20poly1305 (noflash_text)
+        poly1305 (noflash_text)
+    else:
+        * (default)

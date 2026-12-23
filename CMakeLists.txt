@@ -13,7 +13,8 @@
 include("${CMAKE_CURRENT_LIST_DIR}/tsesp_sources.cmake")
 
 if(ESP_PLATFORM)
-    idf_component_register(SRCS ${TSESP_SOURCES} INCLUDE_DIRS "include")
+    idf_component_register(SRCS ${TSESP_SOURCES} INCLUDE_DIRS "include"
+                           LDFRAGMENTS "linker.lf")
 else()
     cmake_minimum_required(VERSION 3.16)
     project(tsesp C)

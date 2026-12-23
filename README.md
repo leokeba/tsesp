@@ -52,6 +52,21 @@ limbs. That was measured on a different chip only, an ESP32-S3 at 160 MHz:
 169 ms before, 34 ms after. The gain on the classic ESP32 has not been
 measured, so the 180 ms here and in the notes below is the old code's.
 
+Build option: `CONFIG_TSESP_CRYPTO_IRAM` (off by default) runs the packet
+cipher from internal RAM instead of flash. Measured on an ESP32-S3 at 160 MHz
+under TesserKIT, median of a full packet during a download through the tunnel:
+
+```
+                 off              on
+seal             804-995 us       567 us
+open             1022-1058 us     578 us
+internal RAM     -                3.2 KB
+download         106-114 KB/s     106-119 KB/s   <- no gain: the cipher isn't the limit
+```
+
+It builds for the classic ESP32 too, where it takes 2.8-2.9 KB of IRAM, but its
+effect there has not been measured.
+
 ## Where this stands
 
 The device has been running since the bring-up checklist below was completed:

@@ -7,4 +7,6 @@ include("${CMAKE_CURRENT_LIST_DIR}/../../../tsesp_sources.cmake")
 idf_component_register(
     SRCS ${TSESP_SOURCES}
     INCLUDE_DIRS "${TSESP_INCLUDE_DIR}"
+    LDFRAGMENTS "${CMAKE_CURRENT_LIST_DIR}/../../../linker.lf"
+    KCONFIG "${CMAKE_CURRENT_LIST_DIR}/../../../Kconfig"
 )
