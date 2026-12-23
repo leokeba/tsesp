@@ -55,13 +55,20 @@ static int queue_frame(derp_conn *c, uint8_t type,
 
 // 1 when everything queued has been written, 0 when the stream would block,
 // -1 on error.
+//
+// After a write that would block, the next one offers exactly as many bytes,
+// even if more have been queued since: mbedTLS has already sealed the first
+// lot into a record, and answers the retry with the length it is given then,
+// so anything added would be taken for sent and never leave.
 static int flush(derp_conn *c) {
     if (c->pong_owed && queue_frame(c, DERP_FRAME_PONG, c->pong_data, 8, NULL, 0) == 0)
         c->pong_owed = 0;
     while (c->tx_pos < c->tx_len) {
-        int w = c->io->write(c->io->ctx, c->tx + c->tx_pos, c->tx_len - c->tx_pos);
-        if (w == TS_IO_WOULDBLOCK || w == 0) return 0;
+        size_t n = c->tx_retry ? c->tx_retry : c->tx_len - c->tx_pos;
+        int w = c->io->write(c->io->ctx, c->tx + c->tx_pos, n);
+        if (w == TS_IO_WOULDBLOCK || w == 0) { c->tx_retry = n; return 0; }
         if (w < 0) return -1;
+        c->tx_retry = 0;
         c->tx_pos += (size_t)w;
     }
     c->tx_pos = c->tx_len = 0;
@@ -253,6 +260,8 @@ int derp_pump(derp_conn *c, derp_packet_cb cb, void *ctx, unsigned max_frames) {
     while (done < max_frames) {
         r = process(c, cb, ctx);
         if (r < 0) { fail(c, r); return c->err; }
+        // The callback may have queued a reply, and that write failed.
+        if (c->state == D_FAILED) return c->err;
         if (r == 0) break;
         done++;
     }
@@ -289,6 +298,12 @@ int derp_wants_write(const derp_conn *c) {
 int derp_queue(derp_conn *c, const uint8_t dst_node_pub[32],
                const uint8_t *pkt, size_t len) {
     if (!derp_ready(c) || len + 32 > DERP_MAX_FRAME) return -1;
+    // Packets are left to gather until the next pump, but a burst larger than
+    // the queue goes to the stream now rather than being dropped.
+    if (!tx_room(c, DERP_FRAME_HEADER + 32 + len) && flush(c) < 0) {
+        fail(c, DERP_ERR_IO);
+        return -1;
+    }
     if (queue_frame(c, DERP_FRAME_SEND_PACKET, dst_node_pub, 32, pkt, len) != 0) {
         c->dropped++;
         return -1;

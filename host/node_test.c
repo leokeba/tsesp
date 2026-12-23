@@ -1151,6 +1151,22 @@ int main(void) {
     ok(send_and_wait(0, 1, "over the relay", &rc) && relayed > i,
        "with UDP between them blocked, packets go through DERP");
     ok(path_to(0, 1) == TS_NODE_PATH_RELAY, "and the peer reports a relayed path");
+    {
+        // What a TCP window looks like: the integrator hands over its whole
+        // queue before it ticks again.
+        static char fill[TS_NODE_MTU - 28 + 1];
+        uint8_t p[TS_NODE_MTU];
+        size_t n;
+        int before = W.hosts[1].tun_count, sent = 0;
+        memset(fill, 'x', sizeof(fill) - 1);
+        n = make_packet(p, 0, 1, fill);
+        for (i = 0; i < 16; i++)
+            if (ts_node_tun_input(W.hosts[0].n, W.now, p, n) == TS_NODE_TX_SENT) sent++;
+        W.hosts[0].wake = 1;
+        run_ms(1000);
+        ok(n == TS_NODE_MTU && sent == 16 && W.hosts[1].tun_count - before == 16,
+           "a burst of 16 full-size packets in one pass goes through whole");
+    }
     W.block_direct = 0;
 
     printf("control connection lost\n");

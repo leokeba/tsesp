@@ -39,7 +39,15 @@ static void pipe_put(pipe_buf *p, const uint8_t *d, size_t n) {
 static struct {
     pipe_buf to_client, to_server;
     int max_read, block_pct, closed;
-    int write_room;          // when > 0, the most a write will take in total
+    int write_room;          // < 0: the stream takes nothing
+    int broken;              // writes fail
+    // Behaves as mbedTLS does: a write that would block has already put its
+    // bytes in a record, and the next write sends that record and answers
+    // with whatever length it was given.
+    int tls;
+    uint8_t rec[DERP_TX_BUF];
+    size_t rec_len;
+    int mismatched;          // retries that offered another length
 } L;
 
 static int link_read(void *ctx, uint8_t *buf, size_t len) {
@@ -57,6 +65,20 @@ static int link_read(void *ctx, uint8_t *buf, size_t len) {
 static int link_write(void *ctx, const uint8_t *buf, size_t len) {
     size_t n;
     (void)ctx;
+    if (L.broken) return TS_IO_ERROR;
+    if (L.tls) {
+        int blocked = L.write_room < 0 || (int)(rnd() % 100) < L.block_pct;
+        if (!L.rec_len) {
+            memcpy(L.rec, buf, len);
+            L.rec_len = len;
+        } else if (L.rec_len != len) {
+            L.mismatched++;
+        }
+        if (blocked) return TS_IO_WOULDBLOCK;
+        pipe_put(&L.to_server, L.rec, L.rec_len);
+        L.rec_len = 0;
+        return (int)len;
+    }
     if ((int)(rnd() % 100) < L.block_pct) return TS_IO_WOULDBLOCK;
     if (L.write_room < 0) return TS_IO_WOULDBLOCK;
     n = 1 + rnd() % (uint32_t)len;
@@ -301,6 +323,43 @@ int main(void) {
         for (i = 0; i < 1000 && R.packets < queued; i++) run_until(NULL, 1);
         ok(R.packets == queued, "the queued ones went out once the stream drained");
     }
+
+    printf("a burst larger than the queue, with nothing pumping in between\n");
+    setup(14, 500, 0);
+    run_until(is_ready, 100000);
+    {
+        uint8_t dst[32], pkt[1312];              // a full tunnel packet, sealed
+        int i, queued = 0;
+        memset(dst, 1, 32);
+        memset(pkt, 2, sizeof(pkt));
+        for (i = 0; i < 32; i++) if (derp_queue(&C, dst, pkt, sizeof(pkt)) == 0) queued++;
+        ok(queued == 32 && C.dropped == 0, "32 packets all queue while the stream takes them");
+        for (i = 0; i < 1000 && R.packets < queued; i++) run_until(NULL, 1);
+        ok(R.packets == 32 && R.last_len == sizeof(pkt), "and all reach the relay");
+        L.broken = 1;
+        for (i = 0; i < 32 && derp_queue(&C, dst, pkt, sizeof(pkt)) == 0; i++) { }
+        ok(i < 32 && !derp_ready(&C) && derp_pump(&C, on_packet, NULL, 2) == DERP_ERR_IO,
+           "a write that fails while queueing is reported by the next pump");
+    }
+
+    printf("a TLS stream that must be offered the same bytes again\n");
+    for (good = 0, seed = 1; seed <= 40; seed++) {
+        uint8_t dst[32], pkt[700];
+        int i, queued = 0;
+        setup((uint32_t)seed * 2654435761u | 1, 300, 60);
+        L.tls = 1;
+        if (run_until(is_ready, 100000) != 0) continue;
+        memset(dst, 1, 32);
+        memset(pkt, 2, sizeof(pkt));
+        for (i = 0; i < 200; i++) {
+            if (derp_queue(&C, dst, pkt, 1 + rnd() % sizeof(pkt)) == 0) queued++;
+            if (rnd() % 3 == 0) run_until(NULL, 1);
+        }
+        for (i = 0; i < 1000 && derp_wants_write(&C); i++) run_until(NULL, 1);
+        run_until(NULL, 1);
+        if (!L.mismatched && R.packets == queued && C.sent == (uint32_t)queued) good++;
+    }
+    ok(good == 40, "every packet counted as sent arrived, 40 seeds");
 
     printf("failures\n");
     setup(17, 300, 20);

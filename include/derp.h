@@ -20,9 +20,9 @@
 // Driven without blocking: derp_init queues the upgrade, derp_pump moves the
 // connection forward whenever the stream may be readable or writable, and
 // received packets come out through a callback straight from the receive
-// buffer. Packets to send are queued into a bounded buffer and dropped when
-// it is full, as UDP would. The blocking calls at the end are loops around
-// the pump, for the host tools.
+// buffer. Packets to send are queued into a bounded buffer, written out early
+// if it fills, and dropped when the stream will not take them, as UDP would.
+// The blocking calls at the end are loops around the pump, for the host tools.
 #ifndef DERP_H
 #define DERP_H
 
@@ -90,6 +90,7 @@ typedef struct {
     uint32_t skip_left;              // of a frame too large to keep
     uint8_t  tx[DERP_TX_BUF];
     size_t   tx_len, tx_pos;
+    size_t   tx_retry;               // length of the write that would block
     uint8_t  pong_owed;
     uint8_t  pong_data[8];
     uint32_t frames;                 // processed, for the blocking wrappers
@@ -133,8 +134,10 @@ int  derp_buffered(const derp_conn *c);
 // True if queued bytes are waiting for the stream to take them.
 int  derp_wants_write(const derp_conn *c);
 
-// Queues one packet for a peer, addressed by its node key. Returns 0, or -1
-// if not ready, too large, or the queue is full (counted in `dropped`).
+// Queues one packet for a peer, addressed by its node key. Writes to the
+// stream only when the queue has no room for it. Returns 0, or -1 if not
+// ready, too large, or the queue is full and the stream would block (counted
+// in `dropped`). A write that fails here is reported by the next derp_pump.
 int  derp_queue(derp_conn *c, const uint8_t dst_node_pub[32],
                 const uint8_t *pkt, size_t len);
 

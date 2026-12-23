@@ -36,13 +36,14 @@
 //   ts_node_logout               log, on_event(STATE); the request itself and
 //                                the erase go out in later ticks
 //   ts_node_tick                 any of them
-//   ts_node_udp_input            udp_send, tun_output, random, unix_time,
-//                                log, on_event(PEERS)
-//   ts_node_tun_input            udp_send, log
+//   ts_node_udp_input            udp_send, stream_write, tun_output, random,
+//                                unix_time, log, on_event(PEERS)
+//   ts_node_tun_input            udp_send, stream_write, log
 //   ts_node_resolve, get_status,
 //   peer_at, login_url, mem_size none, and they change nothing
 //
-// Nothing outside tick opens a stream or reads one.
+// Nothing outside tick opens a stream or reads one. The input calls write to
+// a relay's only when a burst has filled its queue.
 //
 // Configuration is fixed at init. To change the hostname, the auth key or the
 // limits, call ts_node_stop, then ts_node_init and ts_node_start again: the
@@ -167,10 +168,12 @@ typedef struct {
     // > 0 bytes read, 0 on clean EOF, TS_IO_WOULDBLOCK or TS_IO_ERROR.
     int  (*stream_read)(void *ctx, int h, uint8_t *buf, size_t len);
     // Bytes accepted (1..len; partial is fine), TS_IO_WOULDBLOCK or
-    // TS_IO_ERROR. While a write is pending, tick returns short deadlines
-    // rather than asking the caller to watch for writability. A write that
-    // blocks instead stalls the whole engine for as long, direct-path
-    // WireGuard traffic included, so it should not.
+    // TS_IO_ERROR. On a relay stream, a write that would block is repeated
+    // with the same bytes and length, though perhaps from another address,
+    // which is what mbedTLS asks for. While a write is pending, tick returns
+    // short deadlines rather than asking the caller to watch for writability.
+    // A write that blocks instead stalls the whole engine for as long,
+    // direct-path WireGuard traffic included, so it should not.
     int  (*stream_write)(void *ctx, int h, const uint8_t *buf, size_t len);
     void (*stream_close)(void *ctx, int h);
 
