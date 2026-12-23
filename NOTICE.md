@@ -6,6 +6,11 @@ Proje MIT lisanslı. İçindeki tek türetilmiş kod parçası:
 (Daniel J. Bernstein, Bernard van Gastel, Wesley Janssen, Tanja Lange,
 Peter Schwabe, Sjaak Smetsers). TweetNaCl **public domain**'dir, yani MIT ile
 birleştirilmesinde kısıtlama yoktur.
+Alan aritmetiği (on 25.5-bit limb, `fe_25_5`) libsodium'un ref10
+uyarlamasından alınmıştır (https://github.com/jedisct1/libsodium,
+`crypto_core/ed25519/ref10/fe_25_5/` ve
+`include/sodium/private/ed25519_ref10_fe_25_5.h`). libsodium **ISC
+lisanslıdır**; ISC, MIT ile birleştirilmesine izin verir.
 
 Geri kalan her şey bu proje için yazılmıştır. BLAKE2s (RFC 7693),
 ChaCha20-Poly1305 (RFC 8439), HPACK (RFC 7541), HTTP/2 (RFC 7540) ve
