@@ -169,8 +169,8 @@ int wg_needs_handshake(wg_device *d, int idx) {
 
     if (p->state == WG_HS_INITIATION_SENT) {
         // Doubling, capped. A peer that is switched off used to cost two
-        // X25519s - about 360 ms here - every five seconds for as long as it
-        // stayed off, which is most of a core spent on nobody.
+        // X25519s - about 360 ms here at the time - every five seconds for as
+        // long as it stayed off, which is most of a core spent on nobody.
         uint32_t wait = WG_REKEY_TIMEOUT_MS;
         uint32_t n = p->hs_attempts > 1 ? p->hs_attempts - 1 : 0;
         if (n > 4) n = 4;

@@ -42,10 +42,15 @@ Measured (ESP32-D0WD-V3, 240 MHz):
 ping to the tailnet address    0% loss, 20 ms average    (direct path)
                                 0% loss, 480 ms average   (relay only)
 status page over the tunnel    http 200, 0.36 s
-X25519                         180 ms      <- the slowest single operation
+X25519                         180 ms      <- the old arithmetic; see below
 ChaCha20-Poly1305              1.35 MB/s   <- the data plane's ceiling
 free heap (everything up)      ~97 KB
 ```
+
+The X25519 figure is from before its field arithmetic moved to ten 32-bit
+limbs. That was measured on a different chip only, an ESP32-S3 at 160 MHz:
+169 ms before, 34 ms after. The gain on the classic ESP32 has not been
+measured, so the 180 ms here and in the notes below is the old code's.
 
 ## Where this stands
 
@@ -377,7 +382,8 @@ the previous one if that fails; `wg_encrypt` keeps sending with the old key
 while a rekey is in flight. The cost is +896 bytes for `wg_device`.
 
 Second finding: a handshake attempt to a peer that's down repeated forever,
-every 5 seconds. Each attempt is two X25519 operations, ~360 ms on this board.
+every 5 seconds. Each attempt was two X25519 operations, ~360 ms on this board
+at the time.
 There's now a wait that doubles, capped at 60 seconds.
 
 Tests fail on the old code and pass on the new one (`./build/wireguard_test`).
@@ -563,7 +569,7 @@ server's key in for `TS2021_TAILSCALE_CONTROL_KEY`.
 
 ```
 include/tscrypto.h        src/blake2s.c          BLAKE2s + HMAC + HKDF
-                          src/x25519.c           X25519 (TweetNaCl ladder, public domain)
+                          src/x25519.c           X25519 (TweetNaCl ladder, libsodium field arithmetic)
                           src/chacha20poly1305.c
 include/ts2021.h          src/ts2021.c           Noise IK handshake + record framing
 include/ts_io.h           src/ts_io.c            byte-stream abstraction
@@ -682,8 +688,9 @@ doesn't depend on two cores. Still untried, though.
   host; Wi-Fi, lwIP, and `httpd` sending everything in 4 KB chunks each cost
   more than assumed. Enough for SSH, sensors, a device's own interface; not
   enough for video.
-- A ~100 ms latency spike during handshakes: X25519 takes 180 ms on this chip,
-  and the receiving task does nothing else while it runs.
+- A latency spike during handshakes: the receiving task does nothing else while
+  X25519 runs. It was ~100 ms with the old arithmetic (180 ms per operation);
+  the faster code has not been measured on this chip.
 - At most 8 WireGuard peers and 16 path-discovery peers at a time (build-time
   constants).
 - An IPv6 tailnet address is assigned but never used; everything runs over

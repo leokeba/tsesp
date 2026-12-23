@@ -41,7 +41,8 @@
 #define WG_REKEY_TIMEOUT_MS   5000
 #define WG_KEEPALIVE_MS      10000
 // Ceiling on the handshake retry backoff. Each attempt costs two X25519s,
-// about 360 ms on this chip, so a peer that is switched off must not be
+// about 360 ms on a classic ESP32 before the 32-bit field arithmetic (not
+// measured there since), so a peer that is switched off must not be
 // retried every five seconds for as long as it stays off.
 #define WG_HANDSHAKE_MAX_MS  60000
 

@@ -18,8 +18,8 @@
 //
 // Nothing here blocks on I/O. Streams are pulled until they say
 // TS_IO_WOULDBLOCK; datagrams are pushed in by the caller. Crypto does run
-// inside calls, and X25519 is what costs: ~180 ms each on a classic ESP32 by
-// upstream's figures. A tick starts at most one WireGuard handshake (two of
+// inside calls, and X25519 is what costs: 34 ms each on an ESP32-S3 at
+// 160 MHz. A tick starts at most one WireGuard handshake (two of
 // them) and feeds at most a bounded slice of netmap, returning a deadline of
 // `now` when more is waiting; but a tick that also opens a connection, or a
 // datagram that gives a peer its first session (two more), adds to that.

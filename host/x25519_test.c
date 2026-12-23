@@ -14,6 +14,12 @@ static int fails;
 
 static void hex2bin(const char *hex, uint8_t *out, size_t n) {
     size_t i;
+    // A dropped digit would quietly test some other point.
+    if (strlen(hex) != 2 * n) {
+        printf("  FAIL test constant has %zu hex digits, want %zu: %s\n",
+               strlen(hex), 2 * n, hex);
+        exit(1);
+    }
     for (i = 0; i < n; i++) {
         unsigned v;
         sscanf(hex + 2 * i, "%2x", &v);
@@ -160,30 +166,30 @@ int main(void) {
     {
         // libsodium's blocklist (crypto_scalarmult/curve25519/ref10):
         // 0, 1, two order-8 points, p-1, p, p+1.
-        // This code refuses only an all-zero result, as before: the
-        // order-1, 2 and 4 points give one, the order-8 points do not,
-        // so those two are accepted and must match the reference.
+        // A clamped scalar is a multiple of 8, so every one of them gives
+        // the all-zero result that x25519() refuses.
         static const char *const small[] = {
             "0000000000000000000000000000000000000000000000000000000000000000",
             "0100000000000000000000000000000000000000000000000000000000000000",
-            "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd86620516f49b800",
-            "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224edd09f5711",
-            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
-            "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
-            "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+            "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
         };
         size_t j;
+        int bad = 0;
         for (j = 0; j < sizeof(small) / sizeof(small[0]); j++) {
-            int want_rc = (j == 2 || j == 3) ? 0 : -1;
             hex2bin(small[j], pk, 32);
             rc = x25519(out, sk, pk);
-            if (rc != want_rc || rc != x25519_ref(out2, sk, pk) ||
+            if (rc != -1 || rc != x25519_ref(out2, sk, pk) ||
                 memcmp(out, out2, 32) != 0) {
-                printf("  FAIL small-order point %zu: rc %d, want %d\n", j, rc, want_rc);
+                printf("  FAIL small-order point %zu: rc %d, want -1\n", j, rc);
+                bad = 1;
                 fails++;
             }
         }
-        printf("  ok   5 all-zero-result points refused, 2 order-8 match reference\n");
+        if (!bad) printf("  ok   all 7 refused, as by the old ladder\n");
     }
 
     printf("x25519_clamp\n");
