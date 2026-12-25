@@ -47,10 +47,15 @@ ChaCha20-Poly1305              1.35 MB/s   <- the data plane's ceiling
 free heap (everything up)      ~97 KB
 ```
 
-The X25519 figure is from before its field arithmetic moved to ten 32-bit
-limbs. That was measured on a different chip only, an ESP32-S3 at 160 MHz:
-169 ms before, 34 ms after. The gain on the classic ESP32 has not been
-measured, so the 180 ms here and in the notes below is the old code's.
+The X25519 figure, here and in the notes below, is from before its field
+arithmetic moved to ten 32-bit limbs. In a program that does nothing else, a
+classic ESP32 at 240 MHz now takes 14 ms, and 118 ms with the old code; an
+ESP32-S3 at 160 MHz, inside a full firmware, went from 169 ms to 34.
+
+The node engine was also measured under TesserKIT, on a classic ESP32 without
+PSRAM (about 220 KB/s through the tunnel, never less than 65 KB of RAM free) and
+on an ESP32-S3 (959 KB/s):
+[docs/measurements-2026-12-25.md](docs/measurements-2026-12-25.md).
 
 Build option: `CONFIG_TSESP_CRYPTO_IRAM` (off by default) runs the packet
 cipher from internal RAM instead of flash. Measured on an ESP32-S3 at 160 MHz
@@ -70,8 +75,8 @@ effect there has not been measured.
 ChaCha20 now loads the key once per packet and XORs whole words. Measured on an
 ESP32-S3 at 240 MHz, in a program that does nothing else: sealing 1280 bytes
 takes 313 us instead of 369. Buffers that are not 4-byte aligned gain less (355
-us). The 1.35 MB/s above and the table are from before this change, and its
-effect on the classic ESP32 has not been measured.
+us). A classic ESP32 at 240 MHz takes 316 us instead of 373. The 1.35 MB/s above
+and the table are from before this change.
 
 "No gain" in that table held for a slow radio link. On a faster one the
 processor is the limit: under TesserKIT with Bluetooth off, an ESP32-S3 at 240
