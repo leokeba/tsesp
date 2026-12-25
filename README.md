@@ -67,6 +67,16 @@ download         106-114 KB/s     106-119 KB/s   <- no gain: the cipher isn't th
 It builds for the classic ESP32 too, where it takes 2.8-2.9 KB of IRAM, but its
 effect there has not been measured.
 
+ChaCha20 now loads the key once per packet and XORs whole words. Measured on an
+ESP32-S3 at 240 MHz, in a program that does nothing else: sealing 1280 bytes
+takes 313 us instead of 369. Buffers that are not 4-byte aligned gain less (355
+us). The 1.35 MB/s above and the table are from before this change, and its
+effect on the classic ESP32 has not been measured.
+
+"No gain" in that table held for a slow radio link. On a faster one the
+processor is the limit: under TesserKIT with Bluetooth off, an ESP32-S3 at 240
+MHz spent about 80-85% of the time in the engine's task during a download.
+
 ## Where this stands
 
 The device has been running since the bring-up checklist below was completed:
