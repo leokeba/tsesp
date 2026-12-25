@@ -120,6 +120,11 @@ enum {
 #define NODE_ROUTE_STR 24
 #define NODE_EP_STR 24
 
+typedef struct {
+    uint8_t  v4[4];
+    uint16_t port;
+} node_ep4;
+
 // ------------------------------------------------------------------- node
 
 struct ts_node {
@@ -221,6 +226,7 @@ struct ts_node {
     uint16_t public_port;
     int      has_public;
     char     eps[TS_MAX_SELF_ENDPOINTS][NODE_EP_STR];
+    node_ep4 eps_addr[TS_MAX_SELF_ENDPOINTS];  // what eps was written from
     int      neps;
     uint16_t announced_region;
 

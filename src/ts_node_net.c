@@ -318,16 +318,20 @@ void node_derp_map(ts_node *n, const ts_netmap_info *info) {
 
 // -------------------------------------------------------------- endpoints
 
+static void add_ep(node_ep4 *eps, int *k, const uint8_t v4[4], uint16_t port) {
+    memcpy(eps[*k].v4, v4, 4);
+    eps[*k].port = port;
+    (*k)++;
+}
+
+// Runs every tick, so it compares addresses and writes the text control
+// wants only when one of them changed.
 void node_update_endpoints(ts_node *n) {
-    char eps[TS_MAX_SELF_ENDPOINTS][NODE_EP_STR];
+    node_ep4 eps[TS_MAX_SELF_ENDPOINTS];
     int k = 0, i, changed;
 
-    if (n->have_link)
-        snprintf(eps[k++], NODE_EP_STR, "%u.%u.%u.%u:%u", n->lan_v4[0], n->lan_v4[1],
-                 n->lan_v4[2], n->lan_v4[3], n->cfg.udp_port);
-    if (n->has_public)
-        snprintf(eps[k++], NODE_EP_STR, "%u.%u.%u.%u:%u", n->public_v4[0], n->public_v4[1],
-                 n->public_v4[2], n->public_v4[3], n->public_port);
+    if (n->have_link) add_ep(eps, &k, n->lan_v4, n->cfg.udp_port);
+    if (n->has_public) add_ep(eps, &k, n->public_v4, n->public_port);
     // A peer's pong says where our packet appeared from: on networks that
     // block STUN, the only way to learn the public mapping.
     {
@@ -336,13 +340,19 @@ void node_update_endpoints(ts_node *n) {
         if (ts_path_observed_address(&n->path, ip, &port) &&
             disco_is_ipv4_mapped(ip, v4) && is_public_v4(v4) &&
             !(n->has_public && memcmp(v4, n->public_v4, 4) == 0 && port == n->public_port))
-            snprintf(eps[k++], NODE_EP_STR, "%u.%u.%u.%u:%u", v4[0], v4[1], v4[2], v4[3], port);
+            add_ep(eps, &k, v4, port);
     }
 
     changed = k != n->neps;
-    for (i = 0; i < k && !changed; i++) changed = strcmp(eps[i], n->eps[i]) != 0;
+    for (i = 0; i < k && !changed; i++)
+        changed = eps[i].port != n->eps_addr[i].port ||
+                  memcmp(eps[i].v4, n->eps_addr[i].v4, 4) != 0;
     if (!changed) return;
-    memcpy(n->eps, eps, sizeof(eps[0]) * (size_t)k);
+    for (i = 0; i < k; i++) {
+        n->eps_addr[i] = eps[i];
+        snprintf(n->eps[i], NODE_EP_STR, "%u.%u.%u.%u:%u", eps[i].v4[0], eps[i].v4[1],
+                 eps[i].v4[2], eps[i].v4[3], eps[i].port);
+    }
     n->neps = k;
     node_ctl_endpoints_changed(n);
 }
