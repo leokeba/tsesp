@@ -67,6 +67,7 @@ typedef struct {
     int      derp;
     char     host[32];
     int      id;
+    int      jailed;
 } cnode;
 
 typedef struct {
@@ -299,12 +300,15 @@ static size_t peer_json(char *o, size_t cap, const cnode *c) {
     return (size_t)snprintf(o, cap,
         "{\"ID\":%d,\"Name\":\"%s.tail-test.ts.net.\",\"Key\":\"nodekey:%s\","
         "%s%s%s\"Addresses\":[\"100.64.0.%d/32\"],\"AllowedIPs\":[\"100.64.0.%d/32\"],"
-        "\"Endpoints\":[%s],\"HomeDERP\":%d,\"Online\":true}",
+        "\"Endpoints\":[%s],\"HomeDERP\":%d,%s\"Online\":true}",
         c->id, c->host, nk,
         c->has_disco ? "\"DiscoKey\":\"discokey:" : "", c->has_disco ? dk : "",
         c->has_disco ? "\"," : "",
-        c->id, c->id, eps, c->derp);
+        c->id, c->id, eps, c->derp, c->jailed ? "\"IsJailed\":true," : "");
 }
+
+static const char kAllowAll[] =
+    "{\"SrcIPs\":[\"*\"],\"DstPorts\":[{\"IP\":\"*\",\"Ports\":{\"First\":0,\"Last\":65535}}]}";
 
 static void full_map(char *o, size_t cap, int self) {
     size_t at;
@@ -318,8 +322,8 @@ static void full_map(char *o, size_t cap, int self) {
         "{\"Name\":\"7a\",\"RegionID\":7,\"HostName\":\"derp7.test\",\"IPv4\":\"198.51.100.1\"}]},"
         "\"9\":{\"RegionID\":9,\"RegionCode\":\"far\",\"Avoid\":true,\"Nodes\":["
         "{\"Name\":\"9a\",\"RegionID\":9,\"HostName\":\"derp9.test\"}]}}},"
-        "\"Domain\":\"tail-test.ts.net\",\"Peers\":[",
-        me->id, me->host, me->id, me->id);
+        "\"Domain\":\"tail-test.ts.net\",\"PacketFilter\":[%s],\"Peers\":[",
+        me->id, me->host, me->id, me->id, kAllowAll);
     for (i = 0; i < 8; i++) {
         const cnode *c = &W.nodes[i];
         if (!c->used || i == self || !c->registered || !c->has_disco) continue;
@@ -330,23 +334,28 @@ static void full_map(char *o, size_t cap, int self) {
     snprintf(o + at, cap - at, "]}");
 }
 
-// Tells every other node's streaming map about this one.
-static void push_change(int who) {
+// Sends one message to every streaming map but `except`'s.
+static void push(int except, const char *msg) {
     int i, j;
-    char msg[1024];
-    size_t at = (size_t)snprintf(msg, sizeof(msg), "{\"PeersChanged\":[");
-    at += peer_json(msg + at, sizeof(msg) - at, &W.nodes[who]);
-    snprintf(msg + at, sizeof(msg) - at, "]}");
     for (i = 0; i < MAX_STREAMS; i++) {
         stream_t *s = &W.streams[i];
         if (!s->used || s->relay || s->client_closed || s->server_closed) continue;
         for (j = 0; j < 4; j++)
-            if (s->st[j].id && s->st[j].map_node >= 0 && s->st[j].map_node != who &&
+            if (s->st[j].id && s->st[j].map_node >= 0 && s->st[j].map_node != except &&
                 !s->st[j].done) {
                 ctl_message(s, s->st[j].id, msg);
                 ctl_flush(s);
             }
     }
+}
+
+// Tells every other node's streaming map about this one.
+static void push_change(int who) {
+    char msg[1024];
+    size_t at = (size_t)snprintf(msg, sizeof(msg), "{\"PeersChanged\":[");
+    at += peer_json(msg + at, sizeof(msg) - at, &W.nodes[who]);
+    snprintf(msg + at, sizeof(msg) - at, "]}");
+    push(who, msg);
 }
 
 static void ctl_request(stream_t *s, h2s *r) {
@@ -1142,6 +1151,70 @@ int main(void) {
            "a destination no peer has is NO_ROUTE");
         ok(ts_node_tun_input(W.hosts[0].n, W.now, p, 10) == TS_NODE_TX_DROPPED,
            "a runt packet is dropped");
+    }
+
+    printf("packet filter\n");
+    {
+        uint8_t p[64];
+        size_t n;
+        uint32_t dropped;
+        push(-1, "{\"PacketFilter\":[]}");
+        run_ms(200);
+        dropped = status_of(1).filter_dropped;
+        ok(!send_and_wait(0, 1, "blocked", &rc) && rc == TS_NODE_TX_SENT &&
+           status_of(1).filter_dropped == dropped + 1,
+           "once control withdraws the rules, a packet reaches bob and goes no further");
+        ok(send_and_wait(1, 0, "bob replies", &rc),
+           "alice takes bob's, sent back to the port she has just used");
+        ok(send_and_wait(0, 1, "answer", &rc), "but bob now takes the answer to what he sent");
+        push(-1, "{\"PacketFilters\":{\"one\":[{\"SrcIPs\":[\"100.64.0.1\"],\"DstPorts\":["
+             "{\"IP\":\"100.64.0.2\",\"Ports\":{\"First\":7,\"Last\":7}}]}]}}");
+        run_ms(200);
+        n = make_packet(p, 0, 1, "port 7");
+        p[22] = 0; p[23] = 7;
+        i = W.hosts[1].tun_count;
+        ts_node_tun_input(W.hosts[0].n, W.now, p, n);
+        W.hosts[0].wake = 1;
+        run_ms(200);
+        ok(W.hosts[1].tun_count == i + 1, "a rule sent later opens its port");
+        p[23] = 8;
+        ts_node_tun_input(W.hosts[0].n, W.now, p, n);
+        W.hosts[0].wake = 1;
+        run_ms(200);
+        ok(W.hosts[1].tun_count == i + 1, "and only that one");
+        p[23] = 7;
+        p[15] = 9;                          // from 100.64.0.9, says alice
+        dropped = status_of(1).filter_dropped;
+        ts_node_tun_input(W.hosts[0].n, W.now, p, n);
+        W.hosts[0].wake = 1;
+        run_ms(200);
+        ok(W.hosts[1].tun_count == i + 1 && status_of(1).filter_dropped == dropped + 1,
+           "a forged source is dropped");
+        p[15] = 1;
+        W.nodes[0].jailed = 1;
+        push_change(0);
+        run_ms(200);
+        ts_node_tun_input(W.hosts[0].n, W.now, p, n);
+        W.hosts[0].wake = 1;
+        run_ms(200);
+        ok(W.hosts[1].tun_count == i + 1, "a jailed peer is refused whatever the rules say");
+        W.nodes[0].jailed = 0;
+        push_change(0);
+        {
+            ts_node_limits l = default_limits();
+            l.max_filter_entries = 2;
+            host_boot(1, AUTH_KEY, l);
+            ok(run_until(all_running, 20000), "bob restarts with room for two entries");
+            run_ms(200);
+            ok(status_of(1).last_error == TS_NODE_ERR_FILTER_FULL, "FILTER_FULL");
+            ok(!send_and_wait(0, 1, "too big", &rc), "and it fails closed");
+        }
+        host_boot(1, AUTH_KEY, default_limits());
+        host_boot(0, AUTH_KEY, default_limits());
+        ok(run_until(all_running, 20000), "both restart, everything allowed again");
+        run_ms(8000);
+        ok(send_and_wait(0, 1, "open", &rc), "and traffic flows");
+        run_ms(4000);
     }
 
     printf("relay only\n");

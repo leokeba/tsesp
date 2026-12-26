@@ -191,12 +191,58 @@ static int parse_v4_prefix(const char *s, uint8_t v4[4]) {
     return 0;
 }
 
+static int self_v4(const ts_netmap_info *info, uint8_t v4[4]) {
+    int i;
+    for (i = 0; i < info->self_naddrs; i++)
+        if (parse_v4_prefix(info->self_addrs[i], v4) == 0) return 1;
+    return 0;
+}
+
+// What packets from peers may be addressed to: us, and the subnets we offer.
+static void node_filter_local(ts_node *n, const uint8_t v4[4]) {
+    ts_filter_range r[1 + TS_NODE_MAX_ROUTES];
+    int i, k = 1;
+    r[0].lo = r[0].hi = ((uint32_t)v4[0] << 24) | ((uint32_t)v4[1] << 16) |
+                        ((uint32_t)v4[2] << 8) | v4[3];
+    for (i = 0; i < n->nroutes; i++)
+        if (ts_filter_parse_range(n->routes[i], strlen(n->routes[i]), &r[k].lo, &r[k].hi) == 0)
+            k++;
+    ts_filter_set_local(&n->filter, r, k);
+}
+
+static void on_filter(void *ctx, const ts_pf_event *ev) {
+    ts_node *n = (ts_node *)ctx;
+    // Our record usually comes first in the message that brings the filter,
+    // but is acted on at its end: the rules are sorted by our address, so
+    // the filter is told now.
+    if (ev->kind == TS_PF_BEGIN && n->parser.info.has_self) {
+        uint8_t v4[4];
+        if (self_v4(&n->parser.info, v4)) node_filter_local(n, v4);
+    }
+    ts_filter_event(&n->filter, ev);
+}
+
+static void filter_after_message(ts_node *n, const ts_netmap_info *info) {
+    if (info->has_self) ts_filter_session_ready(&n->filter);
+    if (n->filter.full) {
+        if (n->last_error != TS_NODE_ERR_FILTER_FULL)
+            node_set_error(n, TS_NODE_ERR_FILTER_FULL, "packet filter does not fit in %u "
+                           "entries; refusing what it would allow", n->lim.max_filter_entries);
+    } else if (n->last_error == TS_NODE_ERR_FILTER_FULL) {
+        n->last_error = TS_NODE_ERR_NONE;
+    }
+    if (n->parser.pf_skipped || n->filter.unsupported)
+        node_log(n, TS_NODE_LOG_WARN, "packet filter: left out %d source(s) given by "
+                 "capability, %d rule(s) not understood", n->parser.pf_skipped,
+                 n->filter.unsupported);
+    n->filter.unsupported = 0;
+}
+
 static void read_self(ts_node *n, const ts_netmap_info *info) {
     uint8_t v4[4];
-    int i, have = 0;
+    int i, have = self_v4(info, v4);
 
-    for (i = 0; i < info->self_naddrs; i++)
-        if (parse_v4_prefix(info->self_addrs[i], v4) == 0) { have = 1; break; }
+    if (have) node_filter_local(n, v4);
     if (have && (!n->has_addr || memcmp(v4, n->addr, 4) != 0)) {
         ts_node_event ev;
         memcpy(n->addr, v4, 4);
@@ -245,6 +291,7 @@ static void read_self(ts_node *n, const ts_netmap_info *info) {
 static int on_message(void *ctx, const ts_netmap_info *info) {
     ts_node *n = (ts_node *)ctx;
     if (info->has_self) read_self(n, info);
+    filter_after_message(n, info);
     if (info->has_derp_map) node_derp_map(n, info);
     if (info->full_peers) node_peers_sweep(n);
     if (!n->have_netmap) {
@@ -373,6 +420,8 @@ static void start_request(ts_node *n) {
         ts_netmap_parser_init(&n->parser, on_peer, n);
         ts_netmap_parser_on_message(&n->parser, on_message);
         ts_netmap_parser_on_removed(&n->parser, on_removed);
+        ts_netmap_parser_on_filter(&n->parser, on_filter);
+        ts_filter_new_session(&n->filter);
         ts_netmap_set_local_v4(&n->parser, n->lan_v4, n->lan_prefix);
         n->map_failed = 0;
         n->map_rx_ms = n->now;

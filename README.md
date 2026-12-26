@@ -557,6 +557,7 @@ make                       # build everything
 ./build/selftest           # crypto known-answer tests
 ./build/hpack_test         # RFC 7541 Appendix C
 ./build/json_test          # streaming parser, every split point
+./build/filter_test        # packet filter: control's JSON to a verdict per packet
 ./build/route_test         # route approval: AllowedIPs read from the netmap
 ./build/ts2021_handshake   # Noise handshake against the live server
 ./build/register_test      # the full stack: register request -> login URL
@@ -616,6 +617,7 @@ include/disco.h           src/disco.c            DISCO message framing
 include/ts_path.h         src/ts_path.c          path discovery and selection
 include/ts_client.h       src/ts_client.c        the device's state machine
 include/ts_control.h      src/ts_control.c       upgrade + handshake + /machine/*
+include/ts_filter.h       src/ts_filter.c        the packet filter: ACL rules, reply tracking
 include/ts_node.h         src/ts_node*.c         the node engine: everything above
                                                  behind one non-blocking API
 
@@ -645,6 +647,57 @@ Not a single table was hand-written: HPACK's static table, its Huffman code,
 and the test vectors are all generated from the text of RFC 7541, and the
 generator verifies the Huffman code it produces is canonical (the decoder
 depends on that).
+
+## The packet filter (ACLs)
+
+Control turns the tailnet's ACLs into rules and sends each node its own; it is
+the node's job to enforce them. The engine does, on every decrypted packet
+(`src/ts_filter.c`), following Tailscale's `wgengine/filter`:
+
+- A packet gets in if a rule allows its source, destination, protocol and port.
+  ICMP needs any rule between the two addresses. Rules only ever allow, so no
+  rules means nothing gets in, and that is also the state before the first
+  netmap arrives.
+- Replies need no rule: TCP other than a bare SYN, ICMP errors and echo
+  replies, and UDP from an address and port this node recently sent to.
+- The source must be the sending peer's own tailnet address. The rules go by
+  source, so without this check any peer could borrow another's rights.
+- Peers control marks as jailed (shared in from another tailnet) or as not
+  signed can answer but not start anything.
+- Rules that do not fit in the table (`max_filter_entries`) are not cut short:
+  every new connection is refused and the status says `FILTER_FULL`.
+
+**So the status page over the tunnel, SSH to the home network and pings now
+need an ACL that allows them.** Tailscale's default policy allows everything;
+one that was tightened without this device in mind will lock it out over the
+tunnel, though not over Wi-Fi.
+
+Not covered: sources given as a node capability (`cap:...`), which are left out
+with a warning in the log, and a peer that forwards other addresses without
+NAT, whose packets are dropped as forged.
+
+What it costs, measured on 2026-12-26 under TesserKIT (240 MHz ESP32-S3, 160
+MHz classic ESP32), per call on a full-size packet, averaged over 5000:
+
+```
+                                          S3        classic
+TCP data coming in                        1.5 us    2.5 us
+new TCP connection, allow-all rule        2.9 us    3.8 us
+TCP going out                             0.15 us   0.26 us
+UDP going out, allow-all rule             3.3 us    5.9 us
+UDP refused after a full 64-entry table   8.7 us    14.6 us
+flash                                     4.5 KB    4.5 KB
+engine block, default limits              +752 B    +752 B
+```
+
+Sending one packet through the tunnel takes about 750 us on that S3, and its
+throughput with and without the filter was the same within the radio's own
+swings (914 and 912 KB/s in neighbouring runs), so there is no option to leave
+it out. The tailnet it was measured on allows everything it was asked for and
+its rules take 7 entries. Refusing traffic was tested on the host only, against
+rules written for the tests, whole and split at every byte; no board has yet
+been tried under a policy that blocks something, and this repository's own
+firmware has not been run with it.
 
 ## Protocol notes (worked out from the Tailscale source)
 

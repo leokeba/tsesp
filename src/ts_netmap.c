@@ -228,10 +228,148 @@ static const char *peer_field(const char *path) {
     return NULL;
 }
 
+// ------------------------------------------------------------ packet filter
+//
+// PacketFilter is an array of rules; PacketFilters an object of such arrays,
+// under names control makes up. A name may hold anything, dots included, so
+// the depth says where we are and the path only what a rule's fields are.
+
+static void pf_emit(ts_netmap_parser *p, ts_pf_kind kind) {
+    ts_pf_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = kind;
+    p->filter_cb(p->cb_ctx, &ev);
+}
+
+// FNV-1a, 64 bits.
+static void pf_name(ts_pf_event *ev, const char *name) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (; *name; name++) h = (h ^ (uint8_t)*name) * 0x100000001b3ull;
+    ev->name[0] = (uint32_t)h;
+    ev->name[1] = (uint32_t)(h >> 32);
+}
+
+static void pf_begin(ts_netmap_parser *p, const char *path, const char *name, int bad_name) {
+    ts_pf_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = TS_PF_BEGIN;
+    ev.bad_name = bad_name;
+    pf_name(&ev, name);
+    p->pf_depth = p->js.depth;
+    p->pf_path = strlen(path);
+    p->filter_cb(p->cb_ctx, &ev);
+}
+
+// Returns 1 if the container belongs to the filter.
+static int pf_enter(ts_netmap_parser *p, const char *path, int is_array) {
+    int depth = p->js.depth;
+    if (!p->filter_cb) return 0;
+    if (p->pf_depth) {
+        if (depth == p->pf_depth + 1 && !is_array) {
+            pf_emit(p, TS_PF_RULE);
+        } else if (depth == p->pf_depth + 3 && !is_array &&
+                   strcmp(path + p->pf_path, "[].DstPorts[]") == 0) {
+            memset(&p->pf_dst, 0, sizeof(p->pf_dst));
+            p->pf_dst.kind = TS_PF_DST;
+            p->pf_dst_ok = 0;
+        }
+        return 1;
+    }
+    if (p->pf_named) {
+        // "*" means something only as null.
+        if (depth == 3 && is_array && strcmp(path, "PacketFilters.*") != 0)
+            pf_begin(p, path, path + 14, p->js.key_truncated);
+        return 1;
+    }
+    if (depth != 2) return 0;
+    if (is_array && strcmp(path, "PacketFilter") == 0) {
+        pf_begin(p, path, "base", 0);
+        return 1;
+    }
+    if (!is_array && strcmp(path, "PacketFilters") == 0) {
+        p->pf_named = 1;
+        pf_emit(p, TS_PF_UPDATE);
+        return 1;
+    }
+    return 0;
+}
+
+static int pf_leave(ts_netmap_parser *p, const char *path, int is_array) {
+    int depth = p->js.depth + 1;       // the container's own, as on entering
+    if (p->pf_depth) {
+        if (depth == p->pf_depth) {
+            p->pf_depth = 0;
+            pf_emit(p, TS_PF_END);
+        } else if (depth == p->pf_depth + 1 && !is_array) {
+            pf_emit(p, TS_PF_RULE_END);
+        } else if (depth == p->pf_depth + 3 && !is_array && p->pf_dst_ok &&
+                   strcmp(path + p->pf_path, "[].DstPorts[]") == 0) {
+            p->filter_cb(p->cb_ctx, &p->pf_dst);
+        }
+        return 1;
+    }
+    if (p->pf_named) {
+        if (depth == 2) p->pf_named = 0;
+        return 1;
+    }
+    return 0;
+}
+
+static int pf_port(const char *v, size_t len, json_type type, uint16_t *out) {
+    long port = parse_long(v, len);
+    if (type != JSON_NUMBER || port < 0 || port > 65535) return -1;
+    *out = (uint16_t)port;
+    return 0;
+}
+
+static int pf_value(ts_netmap_parser *p, const char *path, const char *v, size_t len,
+                    json_type type, int truncated) {
+    const char *f;
+    ts_pf_event ev;
+
+    if (!p->pf_depth) {
+        if (!p->pf_named) return 0;
+        if (type != JSON_NULL || p->js.depth != 2 || p->js.key_truncated) return 1;
+        memset(&ev, 0, sizeof(ev));
+        ev.kind = strcmp(path, "PacketFilters.*") == 0 ? TS_PF_CLEAR : TS_PF_REMOVE;
+        pf_name(&ev, path + 14);
+        p->filter_cb(p->cb_ctx, &ev);
+        return 1;
+    }
+    if (p->js.depth <= p->pf_depth) return 1;
+    f = path + p->pf_path + 3;                      // past "[]."
+    memset(&ev, 0, sizeof(ev));
+    if (strcmp(f, "SrcIPs[]") == 0) {
+        ev.kind = TS_PF_SRC;
+        if (type == JSON_STRING && !truncated &&
+            ts_filter_parse_range(v, len, &ev.lo, &ev.hi) == 0)
+            p->filter_cb(p->cb_ctx, &ev);
+        else if (len >= 4 && memcmp(v, "cap:", 4) == 0)
+            p->pf_skipped++;        // would need every peer's capabilities
+    } else if (strcmp(f, "IPProto[]") == 0) {
+        ev.kind = TS_PF_PROTO;
+        ev.proto = type == JSON_NUMBER ? (int)parse_long(v, len) : -1;
+        p->filter_cb(p->cb_ctx, &ev);
+    } else if (strcmp(f, "SrcBits[]") == 0) {
+        pf_emit(p, TS_PF_BAD);      // older than any version we claim to be
+    } else if (strcmp(f, "DstPorts[].IP") == 0) {
+        p->pf_dst_ok = type == JSON_STRING && !truncated &&
+                       ts_filter_parse_range(v, len, &p->pf_dst.lo, &p->pf_dst.hi) == 0;
+    } else if (strcmp(f, "DstPorts[].Bits") == 0) {
+        if (type != JSON_NULL) pf_emit(p, TS_PF_BAD);
+    } else if (strcmp(f, "DstPorts[].Ports.First") == 0) {
+        if (pf_port(v, len, type, &p->pf_dst.port_lo) != 0) pf_emit(p, TS_PF_BAD);
+    } else if (strcmp(f, "DstPorts[].Ports.Last") == 0) {
+        if (pf_port(v, len, type, &p->pf_dst.port_hi) != 0) pf_emit(p, TS_PF_BAD);
+    }
+    return 1;
+}
+
 static void on_enter(void *ctx, const char *path, int is_array) {
     ts_netmap_parser *p = (ts_netmap_parser *)ctx;
     const char *rest;
     int from_changed, slot;
+    if (pf_enter(p, path, is_array)) return;
     if (!is_array && is_peer_object(path, &from_changed)) {
         memset(&p->peer, 0, sizeof(p->peer));
         p->peer.from_changed = from_changed;
@@ -256,6 +394,7 @@ static void on_leave(void *ctx, const char *path, int is_array) {
     ts_netmap_parser *p = (ts_netmap_parser *)ctx;
     const char *rest;
     int from_changed, slot;
+    if (pf_leave(p, path, is_array)) return;
     if (!is_array && is_peer_object(path, &from_changed) && p->in_peer) {
         p->in_peer = 0;
         p->info.peer_count++;
@@ -290,7 +429,7 @@ static void on_value(void *ctx, const char *path, const char *v, size_t len,
     ts_netmap_parser *p = (ts_netmap_parser *)ctx;
     ts_peer *pe = &p->peer;
     const char *field;
-    (void)truncated;
+    if (pf_value(p, path, v, len, type, truncated)) return;
 
     // Peers that went away, so the caller can tear their tunnels down.
     if (strcmp(path, "PeersRemoved[]") == 0 && type == JSON_NUMBER) {
@@ -413,6 +552,8 @@ static void on_value(void *ctx, const char *path, const char *v, size_t len,
         }
     } else if (strcmp(field, "Expired") == 0) {
         pe->expired = type == JSON_TRUE;
+    } else if (strcmp(field, "IsJailed") == 0 || strcmp(field, "UnsignedPeerAPIOnly") == 0) {
+        if (type == JSON_TRUE) pe->jailed = 1;
     } else if (strcmp(field, "Online") == 0) {
         pe->has_online = 1;
         pe->online = (type == JSON_TRUE);
@@ -437,6 +578,10 @@ void ts_netmap_parser_on_raw(ts_netmap_parser *p, ts_netmap_raw_cb cb) {
     p->raw_cb = cb;
 }
 
+void ts_netmap_parser_on_filter(ts_netmap_parser *p, ts_netmap_filter_cb cb) {
+    p->filter_cb = cb;
+}
+
 void ts_netmap_parser_on_removed(ts_netmap_parser *p, ts_peer_removed_cb cb) {
     p->removed_cb = cb;
 }
@@ -456,6 +601,9 @@ static void start_message(ts_netmap_parser *p) {
     p->info.full_peers = 0;
     p->info.nderp = 0;
     p->in_derp_node = 0;
+    p->pf_named = 0;
+    p->pf_depth = 0;
+    p->pf_skipped = 0;
     cbs.on_value = on_value;
     cbs.on_enter = on_enter;
     cbs.on_leave = on_leave;

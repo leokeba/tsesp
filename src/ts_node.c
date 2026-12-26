@@ -39,8 +39,8 @@ static void layout(const ts_node_limits *l, node_layout *o) {
     o->path_peers = at; at += ALIGN8(sizeof(ts_path_peer) * l->max_sessions);
     o->wg_peers = at;   at += ALIGN8(sizeof(wg_peer) * l->max_sessions);
     o->staged = at;     at += ALIGN8(sizeof(node_staged) * l->staged_packets);
-    o->filter = at;     at += ALIGN8(sizeof(node_filter) * l->max_filter_entries);
-    o->flows = at;      at += ALIGN8(sizeof(node_flow) * l->max_flows);
+    o->filter = at;     at += ALIGN8(sizeof(ts_filter_entry) * l->max_filter_entries);
+    o->flows = at;      at += ALIGN8(sizeof(ts_filter_flow) * l->max_flows);
     o->relays = at;     at += ALIGN8(sizeof(node_relay) * l->max_relays);
     o->total = at;
 }
@@ -231,8 +231,8 @@ ts_node *ts_node_init(void *mem, size_t size, const ts_node_config *cfg) {
     n->path_peers = (ts_path_peer *)(base + o.path_peers);
     n->wg_peers = (wg_peer *)(base + o.wg_peers);
     n->staged = (node_staged *)(base + o.staged);
-    n->filter = (node_filter *)(base + o.filter);
-    n->flows = (node_flow *)(base + o.flows);
+    n->filter_entries = (ts_filter_entry *)(base + o.filter);
+    n->flows = (ts_filter_flow *)(base + o.flows);
     n->relays = (node_relay *)(base + o.relays);
 
     n->ctl_handle = -1;

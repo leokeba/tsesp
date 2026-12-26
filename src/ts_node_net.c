@@ -661,10 +661,24 @@ static void handle_packet(ts_node *n, const uint8_t src_ip[16], uint16_t src_por
     if (si < 0) return;
     n->sessions[si].last_used_ms = n->now;
     if (plain_len) {
-        // TODO(filter): the packet filter goes here; until then everything
-        // a peer sends is delivered.
-        n->rx_packets++;
-        if (n->cfg.cb.tun_output) n->cfg.cb.tun_output(n->cfg.cb.ctx, n->scratch, plain_len);
+        const node_peer *p = &n->peers[n->sessions[si].peer];
+        switch (ts_filter_in(&n->filter, n->scratch, plain_len, p->addr, p->jailed, n->now)) {
+        case TS_FILTER_ACCEPT:
+            n->rx_packets++;
+            if (n->cfg.cb.tun_output) n->cfg.cb.tun_output(n->cfg.cb.ctx, n->scratch, plain_len);
+            break;
+        case TS_FILTER_TSMP:
+            break;
+        case TS_FILTER_DROP:
+            // One line now and then: a port scan must not become a log flood.
+            if (!n->filter_dropped++ || (uint32_t)(n->now - n->filter_log_ms) >= 10000) {
+                n->filter_log_ms = n->now;
+                node_log(n, TS_NODE_LOG_DEBUG, "packet filter dropped a packet from peer %llu "
+                         "(protocol %u, %u dropped so far)", (unsigned long long)p->id,
+                         plain_len > 9 ? n->scratch[9] : 0u, (unsigned)n->filter_dropped);
+            }
+            break;
+        }
     }
     // After delivery: flushing reuses the scratch buffer.
     check_established(n, si);
@@ -783,6 +797,7 @@ void node_peer_from_netmap(ts_node *n, const ts_peer *pe) {
     if (pe->has_disco_key) memcpy(p->disco_key, pe->disco_key, 32);
     if (pe->has_online) p->online = (uint8_t)pe->online;
     p->expired = (uint8_t)pe->expired;
+    p->jailed = (uint8_t)pe->jailed;
     p->home_derp = pe->home_derp;
     p->wanted = (uint8_t)wanted;
     if (!pe->from_changed) p->seen = 1;
@@ -909,6 +924,8 @@ void node_net_init(ts_node *n) {
     memset(n->sessions, 0, sizeof(node_session) * n->lim.max_sessions);
     for (i = 0; i < n->lim.max_sessions; i++) n->sessions[i].peer = -1;
     reset_data_path(n);
+    ts_filter_init(&n->filter, n->filter_entries, n->lim.max_filter_entries,
+                   n->flows, n->lim.max_flows);
     for (i = 0; i < n->lim.max_relays; i++) {
         node_relay *r = &n->relays[i];
         memset(r, 0, sizeof(*r));
@@ -1019,6 +1036,7 @@ ts_node_tx ts_node_tun_input(ts_node *n, uint32_t now_ms, const uint8_t *pkt, si
     if (si < 0) return TS_NODE_TX_DROPPED;
     s = &n->sessions[si];
     s->last_used_ms = s->last_tx_ms = n->now;
+    ts_filter_out(&n->filter, pkt, len, n->peers[pi].jailed, n->now);
 
     if (wg_is_established(&n->wg, s->wg)) {
         if (wg_encrypt(&n->wg, s->wg, pkt, len, n->scratch, sizeof(n->scratch), &out_len) != 0)

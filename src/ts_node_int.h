@@ -12,10 +12,14 @@
 #include "ts_control.h"
 #include "ts_netmap.h"
 #include "ts_client.h"
+#include "ts_filter.h"
 #include "ts_path.h"
 #include "wireguard.h"
 #include "derp.h"
 #include "stun.h"
+
+_Static_assert(TS_FILTER_MAX_LOCAL >= 1 + TS_NODE_MAX_ROUTES,
+               "the filter must know our address and every route we offer");
 
 // ------------------------------------------------------------ peer records
 
@@ -32,6 +36,7 @@ typedef struct {
     uint8_t  has_disco;
     uint8_t  online;
     uint8_t  expired;
+    uint8_t  jailed;               // may answer us, not start anything
     uint8_t  wanted;               // named in cfg.wanted_peers
     uint8_t  seen;                 // named by the full map being read
     uint8_t  addr[4];              // its tailnet IPv4; zero if none
@@ -66,21 +71,6 @@ typedef struct {
     uint32_t at_ms;
     uint8_t  data[TS_NODE_MTU];
 } node_staged;
-
-// Packet filter entry and outbound flow; used from the filter step on.
-typedef struct {
-    uint32_t src;                  // network, host order
-    uint8_t  src_bits;
-    uint8_t  proto;                // 0: any
-    uint16_t port_lo, port_hi;     // destination ports on this node
-} node_filter;
-
-typedef struct {
-    uint32_t peer_ip;
-    uint16_t local_port, peer_port;
-    uint8_t  proto;
-    uint32_t last_ms;
-} node_flow;
 
 // ------------------------------------------------------------------ relays
 
@@ -146,8 +136,8 @@ struct ts_node {
     ts_path_peer *path_peers;
     wg_peer      *wg_peers;
     node_staged  *staged;
-    node_filter  *filter;
-    node_flow    *flows;
+    ts_filter_entry *filter_entries;
+    ts_filter_flow  *flows;
     node_relay   *relays;
 
     // Identity.
@@ -229,6 +219,10 @@ struct ts_node {
     node_ep4 eps_addr[TS_MAX_SELF_ENDPOINTS];  // what eps was written from
     int      neps;
     uint16_t announced_region;
+
+    // What the tailnet's ACLs let peers send us.
+    ts_filter filter;
+    uint32_t  filter_log_ms;       // last dropped packet logged
 
     // Data path.
     ts_path_engine path;

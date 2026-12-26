@@ -1,9 +1,9 @@
 // A Tailscale node as a library: control plane, relay, path discovery and
 // WireGuard behind one non-blocking API.
 //
-// Not yet: the packet filter. Until it lands, every packet an authenticated
-// peer sends is delivered to tun_output, whatever the tailnet's ACLs say;
-// max_filter_entries and max_flows are sized now and used then.
+// The tailnet's ACLs are enforced here (ts_filter.h): tun_output sees only
+// what they allow a peer to send, and replies to what this node sent. Until
+// control has sent the rules, nothing new gets in.
 //
 // The engine owns no task, no socket and no clock. The integrator runs it in
 // one task and serialises every call:
@@ -143,7 +143,7 @@ typedef enum {
     TS_NODE_ERR_RELAY,         // relay unreachable
     TS_NODE_ERR_TABLE_FULL,    // more peers than max_peers; some dropped
     TS_NODE_ERR_FILTER_FULL    // packet filter larger than its limit; inbound
-                               // traffic is refused (fail closed)
+                               // connections are refused (fail closed)
 } ts_node_error;
 
 typedef struct {
@@ -182,7 +182,9 @@ typedef struct {
     int  (*udp_send)(void *ctx, const ts_node_ip *ip, uint16_t port,
                      const uint8_t *buf, size_t len);
 
-    // --- tunnel. A decrypted packet that passed the filter, for the stack.
+    // --- tunnel. A decrypted packet that passed the filter, for the stack:
+    // IPv4, from the address of the peer that sent it, to ours or to a
+    // subnet we advertise.
     void (*tun_output)(void *ctx, const uint8_t *pkt, size_t len);
 
     // --- everything else that happens.
@@ -219,13 +221,15 @@ typedef struct {
     // reclaimed from the least recently used one when full. Peers without
     // a session get no probes and no handshakes.
     uint16_t max_sessions;
-    // Packet filter entries (source prefixes plus destination port ranges)
-    // that apply to this node. Rules for other destinations are discarded
-    // while parsing, so this counts only what concerns us.
+    // Packet filter entries, 16 bytes each. A rule takes one, plus one for
+    // each IPv4 source range and each destination port range; each named
+    // group of rules control sends takes one more. Rules for other
+    // destinations are discarded while parsing. Control lists sources by
+    // address, so a rule for a group of 50 devices is some 50 entries.
     uint16_t max_filter_entries;
-    // Connections this node opened, whose replies the filter lets back in
-    // although no rule would (an MQTT client talking to a broker that the
-    // ACLs do not let reach us).
+    // UDP flows this node opened, whose replies the filter lets back in
+    // although no rule would (a DNS lookup, say). TCP needs none: a reply
+    // cannot open a connection. When full, the one idle longest goes.
     uint16_t max_flows;
     // Simultaneous relay (DERP) connections; each one is a TLS session on
     // the integrator's side. With 1, a peer homed in another region is

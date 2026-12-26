@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "json_stream.h"
+#include "ts_filter.h"
 
 #ifndef TS_MAX_ADDRS
 #define TS_MAX_ADDRS 2          // one IPv4 + one IPv6 per node
@@ -40,6 +41,9 @@ typedef struct {
     // Control marks a peer whose node key has expired. Its key is no good
     // for a handshake any more, so nothing should be sent to it.
     int      expired;
+    // May answer us but not start anything: shared into the tailnet, or not
+    // signed by its lock, whatever the packet filter says.
+    int      jailed;
     int      from_changed;              // arrived in PeersChanged, not Peers
 } ts_peer;
 
@@ -129,6 +133,10 @@ typedef void (*ts_peer_removed_cb)(void *ctx, uint64_t node_id);
 // which is how a one-shot fetch ends a streaming connection.
 typedef int (*ts_netmap_msg_cb)(void *ctx, const ts_netmap_info *info);
 
+// Optional: the packet filter, piece by piece as it is read; see ts_filter.h.
+// PacketFilter is expected before PacketFilters, as control writes them.
+typedef void (*ts_netmap_filter_cb)(void *ctx, const ts_pf_event *ev);
+
 // Optional: sees each message's raw bytes as they stream past, before
 // parsing. Only for logging - the device never keeps them.
 typedef void (*ts_netmap_raw_cb)(void *ctx, int message_index,
@@ -148,6 +156,12 @@ typedef struct {
     ts_derp_region derp_node;  // the DERP node being read, until it ends
     int            in_derp_node;
     int            derp_node_stun_only;
+    int            pf_named;       // inside PacketFilters
+    int            pf_depth;       // JSON depth of the chunk being read, or 0
+    size_t         pf_path;        // length of its path
+    int            pf_skipped;     // sources not understood; ts_node logs it
+    ts_pf_event    pf_dst;         // the destination being read
+    int            pf_dst_ok;
     uint8_t        local_v4[4];
     uint8_t        local_prefix;   // 0: not known
 
@@ -155,6 +169,7 @@ typedef struct {
     ts_peer_removed_cb removed_cb;
     ts_netmap_msg_cb  msg_cb;
     ts_netmap_raw_cb  raw_cb;
+    ts_netmap_filter_cb filter_cb;
     void             *cb_ctx;
     int               error;
     int               stop;      // a callback asked us to stop
@@ -177,6 +192,7 @@ int64_t ts_netmap_parse_time(const char *v, size_t len);
 // Optional: called after each complete message.
 void ts_netmap_parser_on_message(ts_netmap_parser *p, ts_netmap_msg_cb cb);
 void ts_netmap_parser_on_removed(ts_netmap_parser *p, ts_peer_removed_cb cb);
+void ts_netmap_parser_on_filter(ts_netmap_parser *p, ts_netmap_filter_cb cb);
 void ts_netmap_parser_on_raw(ts_netmap_parser *p, ts_netmap_raw_cb cb);
 
 // Feed response body bytes as they arrive. Returns 0 while things look sane,

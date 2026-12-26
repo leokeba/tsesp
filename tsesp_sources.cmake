@@ -24,6 +24,7 @@ set(TSESP_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/derp.c"
     "${CMAKE_CURRENT_LIST_DIR}/src/wireguard.c"
     "${CMAKE_CURRENT_LIST_DIR}/src/nat.c"
+    "${CMAKE_CURRENT_LIST_DIR}/src/ts_filter.c"
     "${CMAKE_CURRENT_LIST_DIR}/src/ts_node.c"
     "${CMAKE_CURRENT_LIST_DIR}/src/ts_node_ctl.c"
     "${CMAKE_CURRENT_LIST_DIR}/src/ts_node_net.c"
