@@ -186,6 +186,7 @@ static void relay_open_wanted(ts_node *n) {
              reg->region_id, reg->code);
 }
 
+static const uint8_t *source_for(const ts_node *n, int pi, const uint8_t *pkt, size_t len);
 static void handle_packet(ts_node *n, const uint8_t src_ip[16], uint16_t src_port,
                           node_relay *via, const uint8_t src_key[32],
                           uint8_t *pkt, size_t len);
@@ -661,8 +662,10 @@ static void handle_packet(ts_node *n, const uint8_t src_ip[16], uint16_t src_por
     if (si < 0) return;
     n->sessions[si].last_used_ms = n->now;
     if (plain_len) {
-        const node_peer *p = &n->peers[n->sessions[si].peer];
-        switch (ts_filter_in(&n->filter, n->scratch, plain_len, p->addr, p->jailed, n->now)) {
+        int pi = n->sessions[si].peer;
+        const node_peer *p = &n->peers[pi];
+        switch (ts_filter_in(&n->filter, n->scratch, plain_len,
+                             source_for(n, pi, n->scratch, plain_len), p->jailed, n->now)) {
         case TS_FILTER_ACCEPT:
             n->rx_packets++;
             if (n->cfg.cb.tun_output) n->cfg.cb.tun_output(n->cfg.cb.ctx, n->scratch, plain_len);
@@ -737,7 +740,129 @@ static int find_peer(const ts_node *n, uint64_t id) {
     return -1;
 }
 
+// ----------------------------------------------------------------- subnets
+//
+// Other networks behind peers: control lists them in a peer's AllowedIPs
+// beside its own address, once an admin has approved them. They decide two
+// things that must agree: which peer a packet goes to, and which sources that
+// peer may use. A peer that could claim an address routed to another one
+// would get that one's place in the ACLs.
+
+static uint32_t v4_u32(const uint8_t v4[4]) {
+    return ((uint32_t)v4[0] << 24) | ((uint32_t)v4[1] << 16) | ((uint32_t)v4[2] << 8) | v4[3];
+}
+
+static uint32_t prefix_mask(unsigned bits) {
+    return bits ? 0xffffffffu << (32 - bits) : 0;
+}
+
+static int route_has(const node_route *t, uint32_t ip) {
+    return ((ip ^ t->net) & prefix_mask(t->bits)) == 0;
+}
+
+// Tailscale's own range. Only single addresses are routed inside it (a
+// Tailscale service, say): a wider route would take in other devices.
+static int in_tailnet_range(uint32_t ip) {
+    return (ip & prefix_mask(10)) == 0x64400000u;
+}
+
+// Addresses we reach, or serve, without any peer: these win.
+static int is_local(const ts_node *n, uint32_t lo, uint32_t hi) {
+    int i;
+    if (n->have_link && n->lan_prefix) {
+        uint32_t lan = v4_u32(n->lan_v4), mask = prefix_mask(n->lan_prefix);
+        if (((lo ^ lan) & mask) == 0 && ((hi ^ lan) & mask) == 0) return 1;
+    }
+    for (i = 0; i < n->filter.nlocal; i++)
+        if (lo >= n->filter.local[i].lo && hi <= n->filter.local[i].hi) return 1;
+    return 0;
+}
+
+static int peer_usable(const ts_node *n, int pi) {
+    return n->peers[pi].online && !n->peers[pi].expired;
+}
+
+// Between two peers offering the same subnet.
+static int route_beats(const ts_node *n, const node_route *a, const node_route *b) {
+    int ua = peer_usable(n, a->peer), ub = peer_usable(n, b->peer);
+    return ua != ub ? ua : a->peer < b->peer;
+}
+
+// The peer whose subnet has this address, the narrowest subnet first, or -1.
+// Two may offer that same subnet: `from` is then preferred if it is one of
+// them (-1: whichever is better to send to).
+static int route_peer(const ts_node *n, const uint8_t v4[4], int from) {
+    uint32_t ip = v4_u32(v4);
+    const node_route *best = NULL;
+    int i;
+
+    if (!n->nrt || is_local(n, ip, ip)) return -1;
+    for (i = 0; i < n->nrt; i++) {
+        const node_route *t = &n->rt[i];
+        if (!route_has(t, ip) || (t->bits < 32 && in_tailnet_range(ip))) continue;
+        if (!best || t->bits > best->bits) { best = t; continue; }
+        if (t->bits < best->bits) continue;
+        if (from >= 0 ? t->peer == from : route_beats(n, t, best)) best = t;
+    }
+    return best ? best->peer : -1;
+}
+
+int node_route_listed(const ts_node *n, int ri) {
+    const node_route *t = &n->rt[ri];
+    int i;
+    if (is_local(n, t->net, t->net | ~prefix_mask(t->bits))) return 0;
+    for (i = 0; i < n->nrt; i++)
+        if (i != ri && n->rt[i].net == t->net && n->rt[i].bits == t->bits &&
+            route_beats(n, &n->rt[i], t)) return 0;
+    return 1;
+}
+
+static int route_usable(const node_peer *p, const ts_route4 *t) {
+    uint8_t top = (uint8_t)(t->net >> 24);
+    if (t->bits == 0) return 0;                        // an exit node
+    if (t->bits == 32 && t->net == v4_u32(p->addr)) return 0;
+    if (top == 0 || top == 127 || top >= 224 || (t->net >> 16) == 0xa9fe) return 0;
+    return t->bits == 32 || !in_tailnet_range(t->net);
+}
+
+static void routes_remove(ts_node *n, int ri) {
+    n->rt[ri] = n->rt[--n->nrt];
+    n->routes_changed = 1;
+}
+
+static void peer_routes(ts_node *n, int pi, const ts_peer *pe) {
+    node_peer *p = &n->peers[pi];
+    int i, k, left_out = pe->dropped_routes;
+
+    if (!n->lim.max_routes) return;
+    for (i = n->nrt - 1; i >= 0; i--) {
+        if (n->rt[i].peer != pi) continue;
+        for (k = 0; k < pe->nroutes; k++)
+            if (pe->routes[k].net == n->rt[i].net && pe->routes[k].bits == n->rt[i].bits &&
+                route_usable(p, &pe->routes[k])) break;
+        if (k == pe->nroutes) routes_remove(n, i);
+    }
+    for (k = 0; k < pe->nroutes; k++) {
+        if (!route_usable(p, &pe->routes[k])) continue;
+        for (i = 0; i < n->nrt; i++)
+            if (n->rt[i].peer == pi && n->rt[i].net == pe->routes[k].net &&
+                n->rt[i].bits == pe->routes[k].bits) break;
+        if (i < n->nrt) continue;
+        if (n->nrt == n->lim.max_routes) { left_out++; continue; }
+        n->rt[n->nrt].net = pe->routes[k].net;
+        n->rt[n->nrt].bits = pe->routes[k].bits;
+        n->rt[n->nrt++].peer = (int16_t)pi;
+        n->routes_changed = 1;
+    }
+    if (left_out && !p->routes_left_out)
+        node_log(n, TS_NODE_LOG_WARN, "%d subnet(s) behind %s left out: no room", left_out, p->name);
+    p->routes_left_out = (uint8_t)(left_out > 255 ? 255 : left_out);
+}
+
 static void peer_free(ts_node *n, int pi) {
+    int i;
+    for (i = n->nrt - 1; i >= 0; i--)
+        if (n->rt[i].peer == pi) routes_remove(n, i);
     if (n->peers[pi].session >= 0) session_free(n, n->peers[pi].session);
     memset(&n->peers[pi], 0, sizeof(n->peers[pi]));
     n->peers[pi].session = -1;
@@ -854,6 +979,7 @@ void node_peer_from_netmap(ts_node *n, const ts_peer *pe) {
         }
     }
     peer_endpoints(p, pe);
+    peer_routes(n, pi, pe);
     peer_refresh(n, pi, key_changed);
 }
 
@@ -908,6 +1034,15 @@ void node_peers_sweep(ts_node *n) {
         n->last_error = TS_NODE_ERR_NONE;
 }
 
+// The one source address peer `pi` may use for this packet: the packet's own
+// if it lies in a subnet routed to that peer, else the peer's address.
+static const uint8_t *source_for(const ts_node *n, int pi, const uint8_t *pkt, size_t len) {
+    const uint8_t *own = n->peers[pi].addr;
+    if (!n->nrt || len < 20 || memcmp(pkt + 12, own, 4) == 0) return own;
+    if (node_find_peer_by_addr(n, pkt + 12) >= 0) return own;
+    return route_peer(n, pkt + 12, pi) == pi ? pkt + 12 : own;
+}
+
 int node_find_peer_by_addr(const ts_node *n, const uint8_t v4[4]) {
     int i;
     for (i = 0; i < n->lim.max_peers; i++)
@@ -960,6 +1095,8 @@ static void reset_data_path(ts_node *n) {
 
 void node_net_init(ts_node *n) {
     int i;
+    if (n->nrt) n->routes_changed = 1;
+    n->nrt = 0;
     memset(n->peers, 0, sizeof(node_peer) * n->lim.max_peers);
     for (i = 0; i < n->lim.max_peers; i++) n->peers[i].session = -1;
     memset(n->sessions, 0, sizeof(node_session) * n->lim.max_sessions);
@@ -1004,6 +1141,7 @@ void node_net_link_changed(ts_node *n) {
     // with it. WireGuard keys would survive, but a session without a path
     // is cheaper to rebuild than to nurse.
     reset_data_path(n);
+    if (n->nrt) n->routes_changed = 1;      // the local network hides some
     n->has_public = 0;
     n->stun_tries = 0;
     n->stun_inflight = 0;
@@ -1080,6 +1218,7 @@ ts_node_tx ts_node_tun_input(ts_node *n, uint32_t now_ms, const uint8_t *pkt, si
     if (len < 20 || len > TS_NODE_MTU || (pkt[0] >> 4) != 4) return TS_NODE_TX_DROPPED;
 
     pi = node_find_peer_by_addr(n, pkt + 16);
+    if (pi < 0) pi = route_peer(n, pkt + 16, -1);
     if (pi < 0) { n->no_route++; return TS_NODE_TX_NO_ROUTE; }
     if (n->peers[pi].expired) return TS_NODE_TX_NO_PATH;
     si = session_for(n, pi, 1);

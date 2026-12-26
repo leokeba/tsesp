@@ -132,6 +132,27 @@ int main(void) {
                  "\"Node\":{\"ID\":7,\"Expired\":true}}", pass);
         ok(p.info.self_expired && p.info.control_time == 1803902400,
            "our own key marked expired, and control's clock");
+        {
+            char m[1024];
+            size_t at;
+            int k;
+            feed(&p, "{\"PeersChanged\":[{\"ID\":4,\"AllowedIPs\":[\"100.64.0.4/32\","
+                     "\"fd7a::4/128\",\"10.9.0.0/16\",\"0.0.0.0/0\",\"10.9.0.1/16\","
+                     "\"10.0.0.1-10.0.0.9\",\"*\",\"10.0.0.0/33\"]}]}", pass);
+            ok(last_peer.nroutes == 3 && last_peer.dropped_routes == 0 &&
+               last_peer.routes[0].net == 0x64400004u && last_peer.routes[0].bits == 32 &&
+               last_peer.routes[1].net == 0x0a090000u && last_peer.routes[1].bits == 16 &&
+               last_peer.routes[2].net == 0 && last_peer.routes[2].bits == 0,
+               "a peer's AllowedIPs: IPv4 prefixes only, and no malformed one");
+            at = (size_t)snprintf(m, sizeof(m), "{\"PeersChanged\":[{\"ID\":4,\"AllowedIPs\":[");
+            for (k = 0; k < TS_MAX_PEER_ROUTES + 2; k++)
+                at += (size_t)snprintf(m + at, sizeof(m) - at, "%s\"10.%d.0.0/16\"", k ? "," : "", k);
+            snprintf(m + at, sizeof(m) - at, "]},{\"ID\":5}]}");
+            npeers = 0;
+            feed(&p, m, pass);
+            ok(npeers == 2 && last_peer.nroutes == 0 && last_peer.dropped_routes == 0,
+               "too many are cut short, and the next peer starts from none");
+        }
         feed(&p, "{\"KeepAlive\":true}", pass);
         ok(!p.info.self_expired && p.info.control_time == 0, "neither carries over to the next message");
     }

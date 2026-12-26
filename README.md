@@ -699,6 +699,29 @@ rules written for the tests, whole and split at every byte; no board has yet
 been tried under a policy that blocks something, and this repository's own
 firmware has not been run with it.
 
+## Networks behind other peers
+
+A peer can offer the tailnet a network it sits on, such as a home LAN behind a
+Raspberry Pi. The engine can use those, but does not by default: set
+`max_routes` in `ts_node_limits` to the number of subnets there should be room
+for, 8 bytes each. It is the equivalent of `--accept-routes`.
+
+`ts_node_route_at` lists the subnets in use, and `TS_NODE_EV_ROUTES` says the
+list changed. Sending packets for them into the tunnel is the integrator's job.
+
+- The narrowest subnet that contains an address wins. A peer may only send
+  from addresses that would be routed back to it, so one peer cannot pass for
+  a machine behind another.
+- The device's own network wins. If it is on 192.168.1.0/24 and a peer offers
+  the same, that one is not used.
+- When two peers offer the same subnet, it goes through one that is online.
+- Subnets there was no room for are counted in `routes_dropped`. Traffic for
+  one goes through a wider subnet, if there is one: leave some room.
+- Default routes are ignored, so exit nodes do not work yet. IPv4 only.
+
+Tested with simulated nodes in `build/node_test` only: **no board has reached a
+real subnet router yet.** This repository's own firmware leaves it off.
+
 ## When the node key expires
 
 A device's node key has an expiry date, 180 days after registration by default.

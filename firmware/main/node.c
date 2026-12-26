@@ -483,6 +483,7 @@ static void cb_event(void *ctx, const ts_node_event *ev) {
             ESP_LOGI(TAG, "node key expires at %lld (unix time)", (long long)ev->key_expiry);
         break;
     case TS_NODE_EV_PEERS:
+    case TS_NODE_EV_ROUTES:         // max_routes is 0 here: never raised
     case TS_NODE_EV_LOGGED_OUT:
         break;
     }

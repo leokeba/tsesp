@@ -22,14 +22,15 @@ static void fill_limits(ts_node_limits *l, const ts_node_limits *in) {
 static int limits_ok(const ts_node_limits *l) {
     return l->max_peers <= 4096 && l->max_sessions <= 256 &&
            l->max_sessions <= l->max_peers && l->max_relays <= 8 &&
-           l->max_filter_entries <= 4096 && l->max_flows <= 4096;
+           l->max_filter_entries <= 4096 && l->max_flows <= 4096 &&
+           l->max_routes <= 1024;
 }
 
 #define ALIGN8(x) (((x) + 7u) & ~(size_t)7u)
 
 // Offsets of each table inside the block, in the order they are laid out.
 typedef struct {
-    size_t peers, sessions, path_peers, wg_peers, staged, filter, flows, relays, total;
+    size_t peers, sessions, path_peers, wg_peers, staged, filter, flows, relays, routes, total;
 } node_layout;
 
 static void layout(const ts_node_limits *l, node_layout *o) {
@@ -42,6 +43,7 @@ static void layout(const ts_node_limits *l, node_layout *o) {
     o->filter = at;     at += ALIGN8(sizeof(ts_filter_entry) * l->max_filter_entries);
     o->flows = at;      at += ALIGN8(sizeof(ts_filter_flow) * l->max_flows);
     o->relays = at;     at += ALIGN8(sizeof(node_relay) * l->max_relays);
+    o->routes = at;     at += ALIGN8(sizeof(node_route) * l->max_routes);
     o->total = at;
 }
 
@@ -256,6 +258,7 @@ ts_node *ts_node_init(void *mem, size_t size, const ts_node_config *cfg) {
     n->filter_entries = (ts_filter_entry *)(base + o.filter);
     n->flows = (ts_filter_flow *)(base + o.flows);
     n->relays = (node_relay *)(base + o.relays);
+    n->rt = (node_route *)(base + o.routes);
 
     n->ctl_handle = -1;
     n->reported_state = TS_NODE_STOPPED;
@@ -294,6 +297,13 @@ static void settle(ts_node *n) {
         memset(&ev, 0, sizeof(ev));
         ev.kind = TS_NODE_EV_PEERS;
         n->peers_changed = 0;
+        node_event(n, &ev);
+    }
+    if (n->routes_changed) {
+        ts_node_event ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.kind = TS_NODE_EV_ROUTES;
+        n->routes_changed = 0;
         node_event(n, &ev);
     }
 }
@@ -548,7 +558,9 @@ void ts_node_get_status(const ts_node *n, ts_node_status *out) {
         if (!p->in_use) continue;
         out->peers_known++;
         if (p->online) out->peers_online++;
+        out->routes_dropped = (uint16_t)(out->routes_dropped + p->routes_left_out);
     }
+    for (i = 0; i < n->nrt; i++) out->routes = (uint16_t)(out->routes + node_route_listed(n, i));
     out->peers_dropped = n->peers_dropped;
     for (i = 0; i < n->lim.max_sessions; i++) {
         const node_session *s = &n->sessions[i];
@@ -570,6 +582,25 @@ void ts_node_get_status(const ts_node *n, ts_node_status *out) {
     out->control_sessions = n->control_sessions;
     out->relay_reconnects = n->relay_reconnects;
     out->handshakes = n->handshakes;
+}
+
+int ts_node_route_at(const ts_node *n, int index, ts_node_route *out) {
+    int i, k = 0;
+    if (!n || index < 0) return -1;
+    for (i = 0; i < n->nrt; i++) {
+        const node_route *t = &n->rt[i];
+        uint8_t v4[4];
+        if (!node_route_listed(n, i) || k++ != index) continue;
+        memset(out, 0, sizeof(*out));
+        v4[0] = (uint8_t)(t->net >> 24); v4[1] = (uint8_t)(t->net >> 16);
+        v4[2] = (uint8_t)(t->net >> 8);  v4[3] = (uint8_t)t->net;
+        disco_ipv4_mapped(out->net.b, v4);
+        out->prefix_len = t->bits;
+        out->peer_id = n->peers[t->peer].id;
+        out->online = n->peers[t->peer].online;
+        return 0;
+    }
+    return -1;
 }
 
 int ts_node_peer_at(const ts_node *n, int index, ts_node_peer_info *out) {

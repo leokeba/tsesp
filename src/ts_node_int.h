@@ -42,6 +42,7 @@ typedef struct {
     uint8_t  addr[4];              // its tailnet IPv4; zero if none
     uint16_t home_derp;
     uint8_t  neps;
+    uint8_t  routes_left_out;      // subnets there was no room for
     uint8_t  ep_score[NODE_PEER_EPS];
     uint8_t  ep_ip[NODE_PEER_EPS][4];
     uint16_t ep_port[NODE_PEER_EPS];
@@ -115,6 +116,13 @@ typedef struct {
     uint16_t port;
 } node_ep4;
 
+// A subnet behind a peer.
+typedef struct {
+    uint32_t net;                  // host order
+    uint8_t  bits;
+    int16_t  peer;                 // index into peers
+} node_route;
+
 // ------------------------------------------------------------------- node
 
 struct ts_node {
@@ -139,6 +147,8 @@ struct ts_node {
     ts_filter_entry *filter_entries;
     ts_filter_flow  *flows;
     node_relay   *relays;
+    node_route   *rt;
+    int           nrt;
 
     // Identity.
     uint8_t machine_priv[32];
@@ -175,6 +185,7 @@ struct ts_node {
     ts_node_error last_error;
     char     last_error_msg[96];
     int      peers_changed;        // TS_NODE_EV_PEERS owed
+    int      routes_changed;       // TS_NODE_EV_ROUTES owed
 
     // Control plane.
     ts_client client;
@@ -285,6 +296,7 @@ void node_peer_removed(ts_node *n, uint64_t id);
 void node_peers_sweep(ts_node *n);
 void node_derp_map(ts_node *n, const ts_netmap_info *info);
 int  node_find_peer_by_addr(const ts_node *n, const uint8_t v4[4]);
+int  node_route_listed(const ts_node *n, int ri);
 void node_update_endpoints(ts_node *n);
 
 #endif

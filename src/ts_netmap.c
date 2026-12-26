@@ -367,6 +367,17 @@ static int pf_value(ts_netmap_parser *p, const char *path, const char *v, size_t
     return 1;
 }
 
+static void peer_add_route(ts_peer *pe, const char *v, size_t len) {
+    uint32_t lo, hi, size;
+    uint8_t bits = 32;
+    // Only the CIDR form: "*" and "a-b" belong to filter rules.
+    if (!memchr(v, '/', len) || ts_filter_parse_range(v, len, &lo, &hi) != 0) return;
+    if (pe->nroutes == TS_MAX_PEER_ROUTES) { pe->dropped_routes++; return; }
+    for (size = hi - lo; size; size >>= 1) bits--;
+    pe->routes[pe->nroutes].net = lo;
+    pe->routes[pe->nroutes++].bits = bits;
+}
+
 static void on_enter(void *ctx, const char *path, int is_array) {
     ts_netmap_parser *p = (ts_netmap_parser *)ctx;
     const char *rest;
@@ -557,6 +568,8 @@ static void on_value(void *ctx, const char *path, const char *v, size_t len,
     else if (strcmp(field, "Addresses[]") == 0 && type == JSON_STRING) {
         if (pe->naddrs < TS_MAX_ADDRS)
             set_str(pe->addrs[pe->naddrs++], TS_ADDR_STR, v, len);
+    } else if (strcmp(field, "AllowedIPs[]") == 0 && type == JSON_STRING) {
+        peer_add_route(pe, v, len);
     } else if (strcmp(field, "Endpoints[]") == 0 && type == JSON_STRING) {
         peer_add_endpoint(p, pe, v, len);
     } else if (strcmp(field, p->in_patch ? "DERPRegion" : "HomeDERP") == 0 && type == JSON_NUMBER) {

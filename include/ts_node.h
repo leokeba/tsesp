@@ -115,7 +115,8 @@ typedef enum {
     TS_NODE_EV_PEERS,          // the peer table changed
     TS_NODE_EV_RELAY,          // relay connected (ev->region) or lost (0)
     TS_NODE_EV_KEY_EXPIRY,     // ev->key_expiry changed
-    TS_NODE_EV_LOGGED_OUT      // ts_node_logout() finished; state erased
+    TS_NODE_EV_LOGGED_OUT,     // ts_node_logout() finished; state erased
+    TS_NODE_EV_ROUTES          // the subnets ts_node_route_at() lists changed
 } ts_node_event_kind;
 
 typedef enum {
@@ -209,7 +210,8 @@ typedef struct {
 } ts_node_callbacks;
 
 // Zero in any field means its default: 32 peers, 8 sessions, 64 filter
-// entries, 16 flows, 1 relay, 4 staged packets.
+// entries, 16 flows, 1 relay, 4 staged packets. Except max_routes, where zero
+// means none.
 typedef struct {
     // Peer records kept from the netmap: identity, keys, address, name.
     // Cheap (~150 B). A tailnet with more peers than this keeps the ones it
@@ -240,6 +242,10 @@ typedef struct {
     // session comes up. One pool shared by every handshake (~1.3 KB each);
     // a packet waits at most 10 s.
     uint8_t  staged_packets;
+    // Subnets behind other peers this node may use, 8 bytes each. Zero, the
+    // default, ignores them all, like Tailscale's --accept-routes=false:
+    // anything for a subnet is then TS_NODE_TX_NO_ROUTE. See ts_node_route_at.
+    uint16_t max_routes;
 } ts_node_limits;
 
 typedef struct {
@@ -350,9 +356,10 @@ typedef enum {
 } ts_node_tx;
 
 // An IP packet from the stack, for a tailnet destination. Copied; the caller
-// keeps `pkt`. In the first version the destination must be a peer's own
-// tailnet address: routes peers advertise (AllowedIPs wider than one host)
-// and exit nodes come later.
+// keeps `pkt`. The destination is a peer's own tailnet address or, with
+// max_routes set, an address in a subnet ts_node_route_at lists: the
+// narrowest one that has it wins. The source should be our tailnet address,
+// the only one a subnet router can be expected to answer.
 ts_node_tx ts_node_tun_input(ts_node *n, uint32_t now_ms,
                              const uint8_t *pkt, size_t len);
 
@@ -397,6 +404,11 @@ typedef struct {
     // Per advertised route, in config order: 1 approved, 0 not, -1 unknown.
     int8_t        route_approved[TS_NODE_MAX_ROUTES];
 
+    // Subnets in use, and those left out for want of room: max_routes, or
+    // more than TS_MAX_PEER_ROUTES behind one peer. A subnet left out is
+    // taken up the next time control describes its peer.
+    uint16_t      routes, routes_dropped;
+
     uint32_t      tx_packets, rx_packets;
     uint32_t      filter_dropped, staged_dropped, no_route;
     uint32_t      control_sessions, relay_reconnects, handshakes;
@@ -420,6 +432,24 @@ typedef struct {
 void        ts_node_get_status(const ts_node *n, ts_node_status *out);
 // Peers by index, 0 .. peers_known - 1. Returns -1 past the end.
 int         ts_node_peer_at(const ts_node *n, int index, ts_node_peer_info *out);
+
+typedef struct {
+    ts_node_ip   net;
+    uint8_t      prefix_len;                  // of the IPv4 network, 1..32
+    uint64_t     peer_id;                     // who it goes through now
+    int          online;
+} ts_node_route;
+
+// The subnets reachable through peers, by index: what the integrator must
+// route into the tunnel besides the tailnet's own 100.64.0.0/10, and no more.
+// Read them again on TS_NODE_EV_ROUTES. -1 past the end.
+//
+// Left out: the local network and the subnets we advertise ourselves, which
+// win over the same subnet or a narrower one behind a peer; default routes,
+// since exit nodes are not supported; and IPv6. A subnet two peers offer is
+// listed once and goes through one that is online; no event tells when that
+// changes hands.
+int         ts_node_route_at(const ts_node *n, int index, ts_node_route *out);
 // The interactive login URL, or "" when none is pending. Valid until the
 // next call into the engine.
 const char *ts_node_login_url(const ts_node *n);

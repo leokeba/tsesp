@@ -19,8 +19,17 @@
 #ifndef TS_MAX_ENDPOINTS
 #define TS_MAX_ENDPOINTS 6
 #endif
+// Subnets kept from one peer's AllowedIPs; its own address takes a place too.
+#ifndef TS_MAX_PEER_ROUTES
+#define TS_MAX_PEER_ROUTES 16
+#endif
 #define TS_ADDR_STR 48
 #define TS_NAME_STR 64
+
+typedef struct {
+    uint32_t net;                       // IPv4, host order, no host bits set
+    uint8_t  bits;                      // prefix length
+} ts_route4;
 
 typedef struct {
     uint64_t id;                        // NodeID, stable across updates
@@ -31,6 +40,11 @@ typedef struct {
     int      has_disco_key;
     char     addrs[TS_MAX_ADDRS][TS_ADDR_STR];
     int      naddrs;
+    // What control wants routed to this peer: its AllowedIPs, IPv4 only, its
+    // own address included.
+    ts_route4 routes[TS_MAX_PEER_ROUTES];
+    int      nroutes;
+    int      dropped_routes;         // did not fit
     char     endpoints[TS_MAX_ENDPOINTS][TS_ADDR_STR];
     uint8_t  endpoint_score[TS_MAX_ENDPOINTS];
     int      nendpoints;

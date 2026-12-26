@@ -69,6 +69,8 @@ typedef struct {
     char     host[32];
     int      id;
     int      jailed;
+    char     routes[1024];    // more AllowedIPs: ",\"10.9.0.0/16\""
+    int      offline;
     int      expired;         // its key has been expired by hand
     int64_t  exp_at;          // or expires at this time; 0 = far away
     uint8_t  next_key[32];    // asked to replace node_key, not authorised yet
@@ -127,6 +129,7 @@ typedef struct {
     int      has_addr;
     uint8_t  addr[4];
     const char *name;
+    const char *serves;        // a subnet it offers
     ts_node_config cfg;
 } host_t;
 
@@ -331,12 +334,13 @@ static size_t peer_json(char *o, size_t cap, const cnode *c) {
         e += (size_t)snprintf(eps + e, sizeof(eps) - e, "%s\"%s\"", i ? "," : "", c->eps[i]);
     return (size_t)snprintf(o, cap,
         "{\"ID\":%d,\"Name\":\"%s.tail-test.ts.net.\",\"Key\":\"nodekey:%s\","
-        "%s%s%s\"Addresses\":[\"100.64.0.%d/32\"],\"AllowedIPs\":[\"100.64.0.%d/32\"],"
-        "\"Endpoints\":[%s],\"HomeDERP\":%d,%s\"Online\":true}",
+        "%s%s%s\"Addresses\":[\"100.64.0.%d/32\"],\"AllowedIPs\":[\"100.64.0.%d/32\"%s],"
+        "\"Endpoints\":[%s],\"HomeDERP\":%d,%s\"Online\":%s}",
         c->id, c->host, nk,
         c->has_disco ? "\"DiscoKey\":\"discokey:" : "", c->has_disco ? dk : "",
         c->has_disco ? "\"," : "",
-        c->id, c->id, eps, c->derp, c->jailed ? "\"IsJailed\":true," : "");
+        c->id, c->id, c->routes, eps, c->derp, c->jailed ? "\"IsJailed\":true," : "",
+        c->offline ? "false" : "true");
 }
 
 static const char kAllowAll[] =
@@ -390,7 +394,7 @@ static void push(int except, const char *msg) {
 
 // Tells every other node's streaming map about this one.
 static void push_change(int who) {
-    char msg[1024];
+    char msg[2048];
     size_t at = (size_t)snprintf(msg, sizeof(msg), "{\"PeersChanged\":[");
     at += peer_json(msg + at, sizeof(msg) - at, &W.nodes[who]);
     snprintf(msg + at, sizeof(msg) - at, "]}");
@@ -893,6 +897,8 @@ static void host_boot(int i, const char *auth_key, ts_node_limits lim) {
     h->cfg.control_key = W.ctl_pub;
     h->cfg.udp_port = 41641;
     h->cfg.limits = lim;
+    h->cfg.advertise_routes = &h->serves;
+    h->cfg.nroutes = h->serves ? 1 : 0;
     h->cfg.cb.stream_open = cb_stream_open;
     h->cfg.cb.stream_read = cb_stream_read;
     h->cfg.cb.stream_write = cb_stream_write;
@@ -1192,6 +1198,173 @@ static void check_renewed(void) {
     W.block_direct = 1;
     ok(resend_until(1, 0, "by relay", 60000) >= 0, "under the new key: a peer reaches us through it");
     W.block_direct = 0;
+}
+
+// A UDP packet between any two addresses, handed to `from`'s engine. Returns
+// the host it came out at, or -1; *rc is what the engine said.
+static int raw_packet(int from, const char *src, const char *dst, ts_node_tx *rc) {
+    uint8_t p[64];
+    unsigned v[8];
+    int i, before[MAX_HOSTS];
+    size_t n = make_packet(p, from, from, "raw");
+    static uint8_t serial;
+    sscanf(src, "%u.%u.%u.%u", &v[0], &v[1], &v[2], &v[3]);
+    sscanf(dst, "%u.%u.%u.%u", &v[4], &v[5], &v[6], &v[7]);
+    for (i = 0; i < 8; i++) p[12 + i] = (uint8_t)v[i];
+    p[21] = ++serial;                   // its own flow each time
+    for (i = 0; i < W.nhosts; i++) before[i] = W.hosts[i].tun_count;
+    *rc = ts_node_tun_input(W.hosts[from].n, W.now, p, n);
+    W.hosts[from].wake = 1;
+    run_ms(1500);
+    for (i = 0; i < W.nhosts; i++)
+        if (W.hosts[i].tun_count > before[i] && W.hosts[i].tun_len == n &&
+            memcmp(W.hosts[i].tun, p, n) == 0) return i;
+    return -1;
+}
+
+static void set_routes(int i, const char *json) {
+    snprintf(W.nodes[i].routes, sizeof(W.nodes[i].routes), "%s", json);
+    push_change(i);
+    run_ms(200);
+}
+
+// "10.9.0.0/16>2 " for each subnet alice lists: through node 2.
+static const char *routes_of(int i) {
+    static char out[512];
+    ts_node_route t;
+    int k;
+    size_t at = 0;
+    out[0] = 0;
+    for (k = 0; ts_node_route_at(W.hosts[i].n, k, &t) == 0; k++)
+        at += (size_t)snprintf(out + at, sizeof(out) - at, "%u.%u.%u.%u/%u>%u ", t.net.b[12],
+                               t.net.b[13], t.net.b[14], t.net.b[15], t.prefix_len,
+                               (unsigned)t.peer_id);
+    return out;
+}
+
+static void subnet_tests(void) {
+    static const char *const ME = "100.64.0.1";
+    ts_node_tx rc;
+    ts_node_limits l = default_limits();
+    uint32_t dropped;
+    int i, ev;
+
+    printf("subnets behind other peers\n");
+    world_reset();
+    add_host(AUTH_KEY, default_limits());
+    add_host(AUTH_KEY, default_limits());
+    add_host(AUTH_KEY, default_limits());
+    run_until(all_running, 30000);
+    // Bob and carol serve all of 10/8, so that what arrives there says where
+    // alice sent it, not what they would take.
+    for (i = 1; i < 3; i++) {
+        W.hosts[i].serves = "10.0.0.0/8";
+        host_boot(i, AUTH_KEY, default_limits());
+    }
+    run_until(all_running, 30000);
+    run_until(all_relayed, 10000);
+    run_ms(5000);
+    set_routes(1, ",\"10.9.0.0/16\",\"fd00::/64\"");
+    ok(raw_packet(0, ME, "10.9.0.5", &rc) < 0 && rc == TS_NODE_TX_NO_ROUTE &&
+       status_of(0).routes == 0 && W.hosts[0].ev[TS_NODE_EV_ROUTES] == 0,
+       "ignored unless max_routes makes room for them");
+    ok(raw_packet(1, "10.9.0.5", ME, &rc) < 0, "a source in one is refused then too");
+
+    l.max_routes = 4;
+    host_boot(0, AUTH_KEY, l);
+    ok(run_until(all_running, 20000), "alice restarts with room for four");
+    run_ms(5000);
+    ok(strcmp(routes_of(0), "10.9.0.0/16>2 ") == 0 && status_of(0).routes == 1 &&
+       W.hosts[0].ev[TS_NODE_EV_ROUTES] == 1, "bob's is listed, and announced once");
+    ok(raw_packet(0, ME, "10.9.0.5", &rc) == 1, "a packet for it goes to bob");
+    ok(raw_packet(1, "10.9.0.5", ME, &rc) == 0, "and one from it comes in through him");
+    ok(raw_packet(0, ME, "10.8.0.5", &rc) < 0 && rc == TS_NODE_TX_NO_ROUTE, "next to it, no route");
+    ok(send_and_wait(0, 1, "plain", &i), "his own address still works");
+
+    dropped = status_of(0).filter_dropped;
+    ok(raw_packet(2, "10.9.0.5", ME, &rc) < 0 && status_of(0).filter_dropped == dropped + 1,
+       "carol cannot claim a source in bob's subnet");
+    ok(raw_packet(1, "10.8.0.5", ME, &rc) < 0, "nor bob one outside it");
+    ok(raw_packet(1, "100.64.0.3", ME, &rc) < 0, "nor carol's own address");
+
+    ev = W.hosts[0].ev[TS_NODE_EV_ROUTES];
+    push_change(1);
+    run_ms(200);
+    ok(W.hosts[0].ev[TS_NODE_EV_ROUTES] == ev, "the same record again changes nothing");
+
+    set_routes(2, ",\"10.9.7.0/24\"");
+    ok(raw_packet(0, ME, "10.9.7.1", &rc) == 2 && raw_packet(0, ME, "10.9.6.1", &rc) == 1,
+       "the narrower subnet wins, for its own addresses only");
+    ok(raw_packet(1, "10.9.7.1", ME, &rc) < 0 && raw_packet(2, "10.9.7.1", ME, &rc) == 0,
+       "and bob may not speak for it any more");
+
+    set_routes(2, ",\"10.9.0.0/16\"");
+    ok(strcmp(routes_of(0), "10.9.0.0/16>2 ") == 0, "two peers with the same subnet: listed once");
+    ok(raw_packet(1, "10.9.0.5", ME, &rc) == 0 && raw_packet(2, "10.9.0.5", ME, &rc) == 0,
+       "either may answer for it");
+    push(1, "{\"OnlineChange\":{\"2\":false}}");
+    run_ms(200);
+    ok(raw_packet(0, ME, "10.9.0.5", &rc) == 2 && strcmp(routes_of(0), "10.9.0.0/16>3 ") == 0,
+       "it moves to carol when bob goes offline");
+    push(1, "{\"OnlineChange\":{\"2\":true}}");
+    run_ms(200);
+    ok(raw_packet(0, ME, "10.9.0.5", &rc) == 1, "and back");
+
+    set_routes(2, ",\"0.0.0.0/0\",\"100.64.0.0/10\",\"127.0.0.0/8\",\"224.0.0.0/4\"");
+    ok(strcmp(routes_of(0), "10.9.0.0/16>2 ") == 0 && status_of(0).routes_dropped == 0,
+       "default routes, the tailnet's own range, loopback and multicast are not taken");
+    set_routes(2, ",\"96.0.0.0/3\"");
+    ok(raw_packet(0, ME, "100.64.0.9", &rc) < 0 && rc == TS_NODE_TX_NO_ROUTE &&
+       raw_packet(2, "100.64.0.9", ME, &rc) < 0,
+       "nor does a wide subnet take in unknown tailnet addresses");
+    set_routes(2, ",\"100.100.0.9/32\",\"100.64.0.2/32\"");
+    ok(raw_packet(2, "100.100.0.9", ME, &rc) == 0, "a single address in that range is fine");
+    ok(raw_packet(0, ME, "100.64.0.2", &rc) == 1 && raw_packet(2, "100.64.0.2", ME, &rc) < 0,
+       "unless it is another peer's own");
+
+    set_routes(2, ",\"192.168.1.0/24\",\"192.168.1.128/25\",\"192.168.0.0/16\"");
+    ok(strcmp(routes_of(0), "10.9.0.0/16>2 192.168.0.0/16>3 ") == 0,
+       "alice's own network is hers: not listed, a wider one is");
+    ok(raw_packet(0, ME, "192.168.1.200", &rc) < 0 && rc == TS_NODE_TX_NO_ROUTE &&
+       raw_packet(2, "192.168.1.200", ME, &rc) < 0 && raw_packet(2, "192.168.2.1", ME, &rc) == 0,
+       "nothing is sent for it, or taken from a peer that claims it");
+    ev = W.hosts[0].ev[TS_NODE_EV_ROUTES];
+    {
+        ts_node_link link;
+        uint8_t other[4] = {172, 16, 0, 2};
+        memset(&link, 0, sizeof(link));
+        disco_ipv4_mapped(link.addr.b, other);
+        link.prefix_len = 24;
+        ts_node_set_link(W.hosts[0].n, W.now, &link);
+        ok(W.hosts[0].ev[TS_NODE_EV_ROUTES] == ev + 1 && status_of(0).routes == 4,
+           "on another network it can be used, and we are told");
+        disco_ipv4_mapped(link.addr.b, W.hosts[0].lan);
+        ts_node_set_link(W.hosts[0].n, W.now, &link);
+        W.hosts[0].wake = 1;
+        run_until(all_running, 20000);
+        run_ms(3000);
+    }
+
+    set_routes(2, ",\"10.1.0.0/16\",\"10.2.0.0/16\",\"10.3.0.0/16\",\"10.4.0.0/16\"");
+    ok(status_of(0).routes == 4 && status_of(0).routes_dropped == 1, "a full table counts what it left out");
+    ok(raw_packet(0, ME, "10.9.0.5", &rc) == 1 && raw_packet(0, ME, "10.1.0.5", &rc) == 2,
+       "and keeps what it had");
+    ev = W.hosts[0].ev[TS_NODE_EV_ROUTES];
+    set_routes(2, "");
+    ok(strcmp(routes_of(0), "10.9.0.0/16>2 ") == 0 && status_of(0).routes_dropped == 0 &&
+       W.hosts[0].ev[TS_NODE_EV_ROUTES] == ev + 1, "withdrawn subnets go, and we are told once");
+    push(1, "{\"PeersRemoved\":[2]}");
+    run_ms(200);
+    ok(routes_of(0)[0] == 0 && W.hosts[0].ev[TS_NODE_EV_ROUTES] == ev + 2 &&
+       raw_packet(0, ME, "10.9.0.5", &rc) < 0 && rc == TS_NODE_TX_NO_ROUTE,
+       "and so do those of a peer that leaves");
+    push_change(1);
+    run_ms(200);
+    ok(status_of(0).routes == 1, "he comes back with his");
+    ts_node_logout(W.hosts[0].n, W.now);
+    W.hosts[0].wake = 1;
+    run_until(alice_logged_out, 20000);
+    ok(status_of(0).routes == 0 && routes_of(0)[0] == 0, "a logout forgets them");
 }
 
 static void key_expiry_tests(void) {
@@ -1695,6 +1868,7 @@ int main(void) {
            "and nothing of the old identity is left to report or resolve");
     }
 
+    subnet_tests();
     key_expiry_tests();
 
     for (i = 0; i < MAX_HOSTS; i++) free(W.hosts[i].mem);
