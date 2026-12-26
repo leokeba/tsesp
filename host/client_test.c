@@ -178,6 +178,46 @@ int main(void) {
         ok(a.kind == TS_ACT_REGISTER, "baştan kaydolmaya gidildi");
     }
 
+    printf("node key bir saat boyunca reddedilirse\n");
+    {
+        ts_client c;
+        uint32_t t = 0;
+        int asked = 0, steps;
+        ts_client_init(&c, 1, 19);
+        for (steps = 0; steps < 100000 && t < 3600000u; steps++) {
+            ts_action a = ts_client_next(&c, t);
+            if (a.kind == TS_ACT_WAIT) { t += a.wait_ms ? a.wait_ms : 1; continue; }
+            if (a.kind == TS_ACT_CONNECT) { ts_client_report(&c, a.kind, TS_OK, NULL, t); continue; }
+            asked++;
+            ts_client_report(&c, a.kind, TS_ERR_AUTH, NULL, t);
+        }
+        printf("    1 saatte %d istek\n", asked);
+        ok(asked < 120, "bağlantı her seferinde kurulsa da sunucu yorulmuyor");
+        ok(asked > 10, "yine de denemeyi bırakmıyor");
+    }
+
+    printf("süresi dolan giriş adresi yerine aynısı gelirse\n");
+    {
+        ts_client c;
+        uint32_t t = 0;
+        int registers = 0, shown = 0, steps;
+        ts_client_init(&c, 0, 23);
+        for (steps = 0; steps < 100000 && t < 3600000u; steps++) {
+            ts_action a = ts_client_next(&c, t);
+            switch (a.kind) {
+            case TS_ACT_WAIT: t += a.wait_ms ? a.wait_ms : 1; break;
+            case TS_ACT_CONNECT: ts_client_report(&c, a.kind, TS_OK, NULL, t); break;
+            case TS_ACT_SHOW_LOGIN: shown++; break;
+            default:
+                if (a.kind == TS_ACT_REGISTER) registers++;
+                ts_client_report(&c, a.kind, TS_ERR_NEEDS_LOGIN, "https://login.example/a/1", t);
+            }
+        }
+        printf("    1 saatte %d kayıt isteği, adres %d kez gösterildi\n", registers, shown);
+        ok(registers <= 7, "on dakikada bir yeniden isteniyor, durmadan değil");
+        ok(shown == registers, "ve her seferinde yeniden gösteriliyor");
+    }
+
     printf("kalıcı hata\n");
     {
         ts_client c;

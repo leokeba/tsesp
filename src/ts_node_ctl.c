@@ -292,9 +292,36 @@ static void read_self(ts_node *n, const ts_netmap_info *info) {
     }
 }
 
+// Seconds until our node key expires, by control's clock; 0 once it has, or
+// -1 if it does not or we were not told. Ours may be wrong by years, and a
+// device that threw away a good key over that could need a login to return.
+static int64_t key_seconds_left(ts_node *n) {
+    uint32_t since = n->now - n->ctl_time_at;
+    int64_t left;
+    if (!n->self_seen) return -1;
+    if (n->self_expired) return 0;
+    if (!n->key_expiry || !n->ctl_time) return -1;
+    if (since >= 86400000u) {        // well before the millisecond clock wraps
+        n->ctl_time += 86400;
+        n->ctl_time_at += 86400000u;
+        since -= 86400000u;
+    }
+    left = n->key_expiry - (n->ctl_time + since / 1000);
+    return left > 0 ? left : 0;
+}
+
 static int on_message(void *ctx, const ts_netmap_info *info) {
     ts_node *n = (ts_node *)ctx;
-    if (info->has_self) read_self(n, info);
+    if (info->control_time) {
+        n->ctl_time = info->control_time;
+        n->ctl_time_at = n->now;
+    }
+    if (info->has_self) {
+        read_self(n, info);
+        n->self_seen = 1;
+        n->self_expired = info->self_expired;
+        if (key_seconds_left(n) != 0) n->old_vouched = 0;
+    }
     filter_after_message(n, info);
     if (info->has_derp_map) node_derp_map(n, info);
     if (info->full_peers) node_peers_sweep(n);
@@ -331,10 +358,30 @@ static void fail_action(ts_node *n, ts_result res) {
     report(n, act_kind(act), res);
 }
 
+// Registers the next key from now on, in place of the one control refuses.
+static void turn_to_next_key(ts_node *n) {
+    node_make_next_key(n);
+    n->use_next = 1;
+    n->use_next_at = n->now;
+}
+
+// Control does not accept our node key any more: register again.
+static void key_refused(ts_node *n) {
+    node_set_error(n, TS_NODE_ERR_KEY_EXPIRED, "node key expired or refused; registering again");
+    n->was_registered = 1;
+    n->use_next = 0;
+    if (n->old_vouched) turn_to_next_key(n);
+}
+
 static void finish_register(ts_node *n) {
     const ts_register_resp *r = &n->reg_resp;
     int act = n->ctl_act;
     int prc = ts_register_parser_finish(&n->reg_parser, n->req_status);
+    // The old key will not do. A login offered for it is no better: it may
+    // end with the same key refused again, and a person asked twice.
+    int expired = prc == 0 && !r->error[0] &&
+                  (r->node_key_expired ||
+                   (n->was_registered && !n->use_next && r->auth_url[0]));
     ts_result res;
 
     n->login_url[0] = '\0';
@@ -343,6 +390,12 @@ static void finish_register(ts_node *n) {
     } else if (n->req_status == 429) {
         node_set_error(n, TS_NODE_ERR_RATE_LIMITED, "control is rate limiting registration");
         res = TS_ERR_RATE_LIMITED;
+    } else if (expired) {
+        n->was_registered = 1;
+        node_set_error(n, TS_NODE_ERR_KEY_EXPIRED, "node key expired; replacing it");
+        if (n->use_next) node_drop_next_key(n);     // expired already: start over
+        else turn_to_next_key(n);
+        res = TS_ERR_AUTH;
     } else if (prc == 0 && r->auth_url[0]) {
         snprintf(n->login_url, sizeof(n->login_url), "%s", r->auth_url);
         res = TS_ERR_NEEDS_LOGIN;
@@ -362,6 +415,13 @@ static void finish_register(ts_node *n) {
 
     if (res == TS_OK) {
         n->registered = 1;
+        if (n->use_next) {
+            node_take_next_key(n);
+            n->old_vouched = 0;
+        } else {
+            node_drop_next_key(n);
+            n->old_vouched = n->was_registered;
+        }
         n->was_registered = 0;
         n->auth_key_refused = 0;
         if (n->last_error == TS_NODE_ERR_AUTH || n->last_error == TS_NODE_ERR_KEY_EXPIRED)
@@ -372,8 +432,11 @@ static void finish_register(ts_node *n) {
     if (res != TS_OK) ctl_drop(n);
     n->ctl_act = CTL_ACT_NONE;
     {
+        // Polling repeats the URL; a registration starts a wait of its own,
+        // even when control hands out the URL of an earlier one.
         int fresh_url = res == TS_ERR_NEEDS_LOGIN &&
-                        strcmp(n->login_url, n->client.login_url) != 0;
+                        (act == CTL_ACT_REGISTER ||
+                         strcmp(n->login_url, n->client.login_url) != 0);
         report(n, act_kind(act), res);
         if (fresh_url) {
             ts_node_event ev;
@@ -392,9 +455,7 @@ static void finish_map(ts_node *n) {
         node_set_error(n, TS_NODE_ERR_CONTROL, "netmap did not parse");
         res = TS_ERR_TRANSPORT;
     } else if (n->req_status == 401 || n->req_status == 403) {
-        // Our node key is not accepted any more: register again.
-        n->was_registered = 1;
-        n->registered = 0;
+        key_refused(n);
         res = TS_ERR_AUTH;
     } else if (n->req_status == 429) {
         node_set_error(n, TS_NODE_ERR_RATE_LIMITED, "control is rate limiting the map");
@@ -429,6 +490,8 @@ static void start_request(ts_node *n) {
         ts_filter_new_session(&n->filter);
         ts_netmap_set_local_v4(&n->parser, n->lan_v4, n->lan_prefix);
         n->map_failed = 0;
+        n->self_seen = 0;
+        n->ctl_time = 0;
         n->map_rx_ms = n->now;
         n->announced_region = req.preferred_derp;
         if (send_request(n, "/machine/map", len) != 0) fail_action(n, TS_ERR_TRANSPORT);
@@ -438,6 +501,10 @@ static void start_request(ts_node *n) {
         ts_register_req req;
         memset(&req, 0, sizeof(req));
         req.node_pub = n->node_pub;
+        if (n->use_next && n->ctl_act != CTL_ACT_LOGOUT) {
+            req.node_pub = n->next_pub;
+            req.old_node_pub = n->node_pub;
+        }
         req.hostname = n->hostname;
         req.ephemeral = n->cfg.ephemeral;
         if (n->ctl_act == CTL_ACT_LOGOUT) {
@@ -516,6 +583,10 @@ static void next_action(ts_node *n) {
         break;
     case TS_ACT_REGISTER:
         n->ctl_act = CTL_ACT_REGISTER;
+        // Nobody has come to approve the new key. The old one may have been
+        // extended in the admin console meanwhile, so ask about it again.
+        if (n->use_next && (uint32_t)(n->now - n->use_next_at) >= TS_LOGIN_URL_TTL_MS)
+            n->use_next = 0;
         break;
     case TS_ACT_POLL_LOGIN:
         // The server holds a Followup until someone approves, on a fresh
@@ -586,6 +657,17 @@ void node_ctl_tick(ts_node *n) {
             return;
         }
         node_want(n, n->map_rx_ms + CTL_MAP_SILENCE_MS + 1);
+        {
+            int64_t left = key_seconds_left(n);
+            if (left == 0) {
+                key_refused(n);
+                ctl_drop(n);
+                n->ctl_act = CTL_ACT_NONE;
+                report(n, TS_ACT_MAP, TS_ERR_AUTH);
+                return;
+            }
+            if (left > 0 && left < 3600) node_want(n, n->now + (uint32_t)left * 1000);
+        }
         maybe_update_endpoints(n);
         return;
     }

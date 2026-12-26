@@ -158,6 +158,19 @@ struct ts_node {
     int      logged_out;
     int      auth_key_refused;     // fall back to interactive login
     int      was_registered;       // a re-registration means expiry
+    // Replacing a node key control no longer accepts. The old one is tried
+    // first, then a new one beside it, which takes over only once control
+    // has authorised it: until then the old one is still our identity.
+    uint8_t  next_priv[32], next_pub[32];
+    int      have_next;
+    int      use_next;             // register next_*, not node_*
+    uint32_t use_next_at;
+    int      old_vouched;          // control said yes to the old key, last time
+    // Our key's expiry is judged by control's clock, never by ours.
+    int      self_seen;            // in this map session
+    int      self_expired;
+    int64_t  ctl_time;             // 0 if control did not say
+    uint32_t ctl_time_at;
     ts_node_state reported_state;
     ts_node_error last_error;
     char     last_error_msg[96];
@@ -250,6 +263,9 @@ void node_set_error(ts_node *n, ts_node_error err, const char *fmt, ...)
     __attribute__((format(printf, 3, 4)));
 int  node_save_state(ts_node *n);
 void node_finish_logout(ts_node *n);
+void node_make_next_key(ts_node *n);
+void node_drop_next_key(ts_node *n);
+void node_take_next_key(ts_node *n);
 int64_t node_unix_time(ts_node *n);
 
 // ts_node_ctl.c
@@ -261,6 +277,7 @@ void node_ctl_endpoints_changed(ts_node *n);
 void node_net_init(ts_node *n);
 void node_net_tick(ts_node *n);
 void node_net_close(ts_node *n);
+void node_net_rekeyed(ts_node *n);
 void node_net_link_changed(ts_node *n);
 void node_peer_from_netmap(ts_node *n, const ts_peer *pe);
 void node_peer_patch(ts_node *n, const ts_peer *pe);

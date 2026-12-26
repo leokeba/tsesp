@@ -179,6 +179,7 @@ int ts_register_body(const ts_register_req *req, char *body, size_t cap) {
     // Room for the JSON wrapper as well as the URL itself; sizing this to
     // the URL alone truncates a long AuthURL and the poll then never matches.
     char followup[TS_AUTH_URL_MAX + 32];
+    char oldkey[96];
     int n;
 
     hex32(nodekey, req->node_pub);
@@ -197,17 +198,25 @@ int ts_register_body(const ts_register_req *req, char *body, size_t cap) {
         snprintf(followup, sizeof(followup), ",\"Followup\":\"%s\"", esc);
     }
 
+    // How control knows this is the same device, and not a new one.
+    oldkey[0] = '\0';
+    if (req->old_node_pub) {
+        char hex[65];
+        hex32(hex, req->old_node_pub);
+        snprintf(oldkey, sizeof(oldkey), ",\"OldNodeKey\":\"nodekey:%s\"", hex);
+    }
+
     // Expiry zero-value means "server decides"; a time in the past is how a
     // client logs out. Hostinfo is the minimum the console needs to show a
     // sensible device entry.
     n = snprintf(body, cap,
                  "{\"Version\":%d"
-                 ",\"NodeKey\":\"nodekey:%s\""
+                 ",\"NodeKey\":\"nodekey:%s\"%s"
                  ",\"Expiry\":\"%s\""
                  ",\"Hostinfo\":{\"OS\":\"esp32\",\"Hostname\":\"%s\""
                  ",\"IPNVersion\":\"0.1.0\",\"DeviceModel\":\"ESP32-WROOM-32U\"}"
                  "%s%s%s}",
-                 TS2021_PROTOCOL_VERSION, nodekey,
+                 TS2021_PROTOCOL_VERSION, nodekey, oldkey,
                  req->logout ? "1970-01-01T00:02:03Z" : "0001-01-01T00:00:00Z",
                  hostname,
                  req->ephemeral ? ",\"Ephemeral\":true" : "",

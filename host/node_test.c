@@ -10,6 +10,7 @@
 // logout, and that no secret reaches the log.
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <stdlib.h>
 #include "ts_node.h"
 #include "ts2021.h"
@@ -68,6 +69,10 @@ typedef struct {
     char     host[32];
     int      id;
     int      jailed;
+    int      expired;         // its key has been expired by hand
+    int64_t  exp_at;          // or expires at this time; 0 = far away
+    uint8_t  next_key[32];    // asked to replace node_key, not authorised yet
+    int      has_next;
 } cnode;
 
 typedef struct {
@@ -118,6 +123,7 @@ typedef struct {
     int      ev[8];
     int      state;
     int      leaked;
+    int      url_shown;       // what a panel would show: gone on another state
     int      has_addr;
     uint8_t  addr[4];
     const char *name;
@@ -146,6 +152,11 @@ static struct {
     int      stun_answers;
     int      register_calls, map_calls, update_calls, logout_calls;
     int      approve;           // interactive logins succeed on the next poll
+    int      expired_403;       // refuse an expired key's map, or say Expired in it
+    int      renews_old;        // says yes to an expired key, and changes nothing
+    int      url_for_old;       // offers a login for the expired key itself
+    int      auth_used;         // AUTH_KEY was good for one device only
+    int64_t  clock_off;         // error of the devices' clocks
     uint8_t  ctl_priv[32], ctl_pub[32];
     uint8_t  derp_priv[32], derp_pub[32];
 } W;
@@ -283,6 +294,25 @@ static int find_cnode(const uint8_t key[32]) {
     return -1;
 }
 
+static int64_t control_time(void) { return 1798000000 + W.now / 1000; }
+
+static int key_expired(const cnode *c) {
+    return c->expired || (c->exp_at && control_time() >= c->exp_at);
+}
+
+// Makes `key` the node's: the same node, whichever key it had before.
+static void push_change(int who);
+static void authorise(int ci, const uint8_t key[32]) {
+    cnode *c = &W.nodes[ci];
+    int changed = memcmp(c->node_key, key, 32) != 0;
+    memcpy(c->node_key, key, 32);
+    c->has_next = 0;
+    c->expired = 0;
+    c->exp_at = 0;
+    c->registered = 1;
+    if (changed) push_change(ci);
+}
+
 static int key_from_body(const h2s *r, const char *field, const char *prefix, uint8_t key[32]) {
     char v[100];
     if (!body_str(r, field, v, sizeof(v))) return -1;
@@ -314,21 +344,28 @@ static const char kAllowAll[] =
 
 static void full_map(char *o, size_t cap, int self) {
     size_t at;
-    int i, first = 1;
+    int i, first = 1, expired;
     const cnode *me = &W.nodes[self];
+    char exp[32], now[32];
+    time_t t = (time_t)(me->exp_at ? me->exp_at : 1811808000);
+    expired = key_expired(me);
+    if (me->expired) t = (time_t)control_time() - 60;
+    strftime(exp, sizeof(exp), "%Y-%m-%dT%H:%M:%SZ", gmtime(&t));
+    t = (time_t)control_time();
+    strftime(now, sizeof(now), "%Y-%m-%dT%H:%M:%SZ", gmtime(&t));
     at = (size_t)snprintf(o, cap,
         "{\"Node\":{\"ID\":%d,\"Name\":\"%s.tail-test.ts.net.\","
         "\"Addresses\":[\"100.64.0.%d/32\"],\"AllowedIPs\":[\"100.64.0.%d/32\",\"192.168.77.0/24\"],"
-        "\"KeyExpiry\":\"2027-06-01T00:00:00Z\"},"
+        "\"KeyExpiry\":\"%s\"},\"ControlTime\":\"%s\","
         "\"DERPMap\":{\"Regions\":{\"7\":{\"RegionID\":7,\"RegionCode\":\"tst\",\"Nodes\":["
         "{\"Name\":\"7a\",\"RegionID\":7,\"HostName\":\"derp7.test\",\"IPv4\":\"198.51.100.1\"}]},"
         "\"9\":{\"RegionID\":9,\"RegionCode\":\"far\",\"Avoid\":true,\"Nodes\":["
         "{\"Name\":\"9a\",\"RegionID\":9,\"HostName\":\"derp9.test\"}]}}},"
         "\"Domain\":\"tail-test.ts.net\",\"PacketFilter\":[%s],\"Peers\":[",
-        me->id, me->host, me->id, me->id, kAllowAll);
+        me->id, me->host, me->id, me->id, exp, now, kAllowAll);
     for (i = 0; i < 8; i++) {
         const cnode *c = &W.nodes[i];
-        if (!c->used || i == self || !c->registered || !c->has_disco) continue;
+        if (expired || !c->used || i == self || !c->registered || !c->has_disco) continue;
         if (!first) o[at++] = ',';
         first = 0;
         at += peer_json(o + at, cap - at, c);
@@ -374,6 +411,17 @@ static void ctl_request(stream_t *s, h2s *r) {
         }
         ci = find_cnode(key);
         if (ci < 0) {
+            uint8_t old[32];
+            int i;
+            for (i = 0; i < 8; i++)
+                if (W.nodes[i].has_next && memcmp(W.nodes[i].next_key, key, 32) == 0) ci = i;
+            if (ci < 0 && key_from_body(r, "OldNodeKey", "nodekey:", old) == 0 &&
+                (ci = find_cnode(old)) >= 0) {
+                memcpy(W.nodes[ci].next_key, key, 32);
+                W.nodes[ci].has_next = 1;
+            }
+        }
+        if (ci < 0) {
             for (ci = 0; ci < 8 && W.nodes[ci].used; ci++) {}
             memset(&W.nodes[ci], 0, sizeof(W.nodes[ci]));
             W.nodes[ci].used = 1;
@@ -387,20 +435,28 @@ static void ctl_request(stream_t *s, h2s *r) {
             W.nodes[ci].logged_out = 1;
             ctl_headers(s, r->id, 200, 0);
             ctl_data(s, r->id, "{}", 2, 1);
+        } else if (key_expired(&W.nodes[ci]) && memcmp(key, W.nodes[ci].node_key, 32) == 0) {
+            // Yes to the machine, no to the key: not a success.
+            char js[80];
+            int n = snprintf(js, sizeof(js), "{\"MachineAuthorized\":true,\"NodeKeyExpired\":%s}",
+                             W.renews_old ? "false" : "true");
+            if (W.url_for_old) n = snprintf(js, sizeof(js), "{\"AuthURL\":\"" LOGIN_PREFIX "old\"}");
+            ctl_headers(s, r->id, 200, 0);
+            ctl_data(s, r->id, js, (size_t)n, 1);
         } else if (body_str(r, "AuthKey", auth, sizeof(auth))) {
-            if (strcmp(auth, AUTH_KEY) == 0) {
+            if (strcmp(auth, AUTH_KEY) == 0 && !W.auth_used) {
                 static const char js[] = "{\"MachineAuthorized\":true,\"Login\":{\"LoginName\":\"t@test\"}}";
-                W.nodes[ci].registered = 1;
+                authorise(ci, key);
                 ctl_headers(s, r->id, 200, 0);
                 ctl_data(s, r->id, js, sizeof(js) - 1, 1);
             } else {
                 ctl_headers(s, r->id, 401, 0);
                 ctl_data(s, r->id, "invalid key", 11, 1);
             }
-        } else if (W.nodes[ci].registered ||
+        } else if ((W.nodes[ci].registered && memcmp(key, W.nodes[ci].node_key, 32) == 0) ||
                    (body_str(r, "Followup", follow, sizeof(follow)) && W.approve)) {
             static const char js[] = "{\"MachineAuthorized\":true}";
-            W.nodes[ci].registered = 1;
+            authorise(ci, key);
             ctl_headers(s, r->id, 200, 0);
             ctl_data(s, r->id, js, sizeof(js) - 1, 1);
         } else {
@@ -420,7 +476,7 @@ static void ctl_request(stream_t *s, h2s *r) {
         int changed = 0;
 
         if (key_from_body(r, "NodeKey", "nodekey:", key) != 0 || (ci = find_cnode(key)) < 0 ||
-            !W.nodes[ci].registered) {
+            !W.nodes[ci].registered || (W.expired_403 && key_expired(&W.nodes[ci]))) {
             ctl_headers(s, r->id, 403, 1);
             r->done = 1;
             return;
@@ -768,7 +824,11 @@ static void cb_tun_output(void *ctx, const uint8_t *pkt, size_t len) {
 static void cb_event(void *ctx, const ts_node_event *ev) {
     host_t *h = (host_t *)ctx;
     if (ev->kind < 8) h->ev[ev->kind]++;
-    if (ev->kind == TS_NODE_EV_STATE) h->state = ev->state;
+    if (ev->kind == TS_NODE_EV_STATE) {
+        h->state = ev->state;
+        if (ev->state != TS_NODE_NEEDS_LOGIN) h->url_shown = 0;
+    }
+    if (ev->kind == TS_NODE_EV_LOGIN_URL) h->url_shown = 1;
     if (ev->kind == TS_NODE_EV_ADDRESS) {
         h->has_addr = ev->has_addr;
         if (ev->has_addr) memcpy(h->addr, ev->addr.b + 12, 4);
@@ -799,7 +859,7 @@ static void cb_random(void *ctx, uint8_t *buf, size_t n) {
 
 static int64_t cb_unix_time(void *ctx) {
     (void)ctx;
-    return 1798000000 + W.now / 1000;
+    return control_time() + W.clock_off;
 }
 
 static void cb_log(void *ctx, ts_node_log_level lvl, const char *msg) {
@@ -1072,6 +1132,203 @@ static void world_reset(void) {
 
 static int bob_needs_login(void) { return status_of(1).state == TS_NODE_NEEDS_LOGIN; }
 static int alice_logged_out(void) { return status_of(0).state == TS_NODE_LOGGED_OUT; }
+
+static int alice_needs_login(void) { return status_of(0).state == TS_NODE_NEEDS_LOGIN; }
+
+static void drop_control(int host) {
+    int i;
+    for (i = 0; i < MAX_STREAMS; i++)
+        if (W.streams[i].used && !W.streams[i].relay && W.streams[i].host == host)
+            W.streams[i].server_closed = 1;
+}
+
+static uint8_t old_key[32];
+static uint8_t old_addr[4];
+static int renewed(void) {
+    return memcmp(W.nodes[0].node_key, old_key, 32) != 0 &&
+           status_of(0).state == TS_NODE_RUNNING;
+}
+
+// Alice and bob up and talking, and alice's key and address noted.
+static void expiry_world(const char *alice_auth) {
+    int rc;
+    world_reset();
+    W.approve = 1;
+    add_host(alice_auth, default_limits());
+    // Alice first: she is node 0 of the control server too.
+    run_until(all_running, 30000);
+    add_host(AUTH_KEY, default_limits());
+    run_until(all_running, 20000);
+    run_until(all_relayed, 10000);
+    run_ms(5000);
+    if (!send_and_wait(0, 1, "before", &rc)) ok(0, "(setup) traffic before the key expires");
+    W.approve = 0;
+    memcpy(old_key, W.nodes[0].node_key, 32);
+    memcpy(old_addr, W.hosts[0].addr, 4);
+    W.register_calls = 0;
+    W.map_calls = 0;
+}
+
+static void expire_alice(void) {
+    W.nodes[0].expired = 1;
+    drop_control(0);
+}
+
+// The new key is in use everywhere: control, storage, relay and peers.
+static void check_renewed(void) {
+    uint8_t pub[32];
+    int a, b;
+    ok(renewed(), "RUNNING again, under a new node key");
+    ok(W.hosts[0].has_addr && memcmp(W.hosts[0].addr, old_addr, 4) == 0 && W.nodes[0].id == 1 &&
+       !W.nodes[2].used, "as the same device, at the same address");
+    x25519_base(pub, W.hosts[0].blob + 39);
+    ok(memcmp(pub, W.nodes[0].node_key, 32) == 0 && (W.hosts[0].blob[4] & 1), "the new key was saved");
+    ok(status_of(0).last_error == TS_NODE_ERR_NONE, "no error left behind");
+    a = resend_until(0, 1, "after", 20000);
+    b = resend_until(1, 0, "after too", 20000);
+    printf("  (traffic: %d ms out, %d ms in)\n", a, b);
+    ok(a >= 0 && b >= 0, "traffic flows both ways");
+    ok(run_until(all_relayed, 10000), "and the relay knows us again");
+    W.block_direct = 1;
+    ok(resend_until(1, 0, "by relay", 60000) >= 0, "under the new key: a peer reaches us through it");
+    W.block_direct = 0;
+}
+
+static void key_expiry_tests(void) {
+    int how, regs;
+
+    for (how = 0; how < 2; how++) {
+        printf("key expired, with an auth key (control %s)\n",
+               how ? "refuses the map" : "says so in the map");
+        expiry_world(AUTH_KEY);
+        W.expired_403 = how;
+        expire_alice();
+        run_until(renewed, 60000);
+        check_renewed();
+        ok(W.hosts[0].ev[TS_NODE_EV_LOGIN_URL] == 0, "nobody had to log in");
+        ok(W.register_calls <= 2 && W.map_calls <= (how ? 1 : 2),
+           "in two registrations at most, and no map session wasted on the old key");
+        regs = W.register_calls;
+        run_ms(600000);
+        ok(W.register_calls == regs, "and none in the ten minutes after");
+    }
+
+    printf("key expires while the map session is open\n");
+    expiry_world(AUTH_KEY);
+    W.nodes[0].exp_at = control_time() + 120;
+    drop_control(0);
+    run_ms(100000);
+    ok(W.register_calls == 0 && status_of(0).state == TS_NODE_RUNNING, "nothing happens before the time");
+    W.expired_403 = 1;
+    ok(run_until(renewed, 60000), "at the time, a new key without waiting for control to say it");
+    check_renewed();
+
+    printf("key expired, without an auth key\n");
+    expiry_world(NULL);
+    W.expired_403 = 1;
+    regs = W.hosts[0].ev[TS_NODE_EV_LOGIN_URL];
+    expire_alice();
+    ok(run_until(alice_needs_login, 60000), "NEEDS_LOGIN");
+    ok(W.hosts[0].ev[TS_NODE_EV_LOGIN_URL] > regs && W.hosts[0].url_shown,
+       "the URL is announced, though it is the one from the first login");
+    ok(status_of(0).last_error == TS_NODE_ERR_KEY_EXPIRED, "with last_error KEY_EXPIRED");
+    ok(memcmp(W.nodes[0].node_key, old_key, 32) == 0 && memcmp(W.hosts[0].blob, "tsn1", 4) == 0,
+       "the old key stays until someone approves");
+    W.register_calls = 0;
+    run_ms(3600000);
+    printf("  (%d requests in an hour of waiting)\n", W.register_calls);
+    ok(W.register_calls < 800, "an hour later it has not hammered control");
+    ok(run_until(alice_needs_login, 60000) && W.hosts[0].url_shown, "and still shows a URL");
+    W.approve = 1;
+    run_until(renewed, 60000);
+    check_renewed();
+    ok(!W.hosts[0].leaked, "the URL never reached the log");
+
+    printf("key expired, the auth key was for one use\n");
+    expiry_world(AUTH_KEY);
+    W.auth_used = 1;
+    expire_alice();
+    ok(run_until(alice_needs_login, 60000) && W.hosts[0].url_shown, "falls back to a login");
+    W.approve = 1;
+    run_until(renewed, 60000);
+    check_renewed();
+
+    printf("power cut while waiting for the login\n");
+    expiry_world(NULL);
+    expire_alice();
+    run_until(alice_needs_login, 60000);
+    host_boot(0, NULL, default_limits());
+    W.hosts[0].url_shown = 0;
+    run_ms(2000);
+    ok(run_until(alice_needs_login, 60000) && W.hosts[0].url_shown, "asks for a login again");
+    W.approve = 1;
+    run_until(renewed, 60000);
+    check_renewed();
+
+    printf("Wi-Fi lost while waiting for the login\n");
+    expiry_world(NULL);
+    expire_alice();
+    run_until(alice_needs_login, 60000);
+    {
+        ts_node_link link;
+        memset(&link, 0, sizeof(link));
+        disco_ipv4_mapped(link.addr.b, W.hosts[0].lan);
+        link.prefix_len = 24;
+        ts_node_set_link(W.hosts[0].n, W.now, NULL);
+        ts_node_set_link(W.hosts[0].n, W.now, &link);
+        W.hosts[0].wake = 1;
+    }
+    ok(run_until(alice_needs_login, 60000) && W.hosts[0].url_shown, "asks for a login again");
+    W.approve = 1;
+    run_until(renewed, 60000);
+    check_renewed();
+
+    printf("the old key is extended in the console instead\n");
+    expiry_world(NULL);
+    W.expired_403 = 1;
+    expire_alice();
+    run_until(alice_needs_login, 60000);
+    W.nodes[0].expired = 0;
+    ok(run_until(all_running, 1500000), "back without a login");
+    ok(memcmp(W.nodes[0].node_key, old_key, 32) == 0, "under the old key");
+
+    printf("control says yes to the old key and goes on refusing it\n");
+    expiry_world(AUTH_KEY);
+    W.renews_old = 1;
+    W.expired_403 = 1;
+    expire_alice();
+    run_until(renewed, 60000);
+    check_renewed();
+    ok(W.register_calls <= 3, "without going round in circles");
+
+    printf("control offers a login for the old key\n");
+    expiry_world(NULL);
+    W.url_for_old = 1;
+    expire_alice();
+    ok(run_until(alice_needs_login, 60000) &&
+       strcmp(ts_node_login_url(W.hosts[0].n), LOGIN_PREFIX "1") == 0,
+       "it is passed over for one that approves the new key");
+    W.approve = 1;
+    run_until(renewed, 60000);
+    check_renewed();
+
+    printf("a device whose clock is years ahead\n");
+    expiry_world(AUTH_KEY);
+    W.clock_off = 5LL * 365 * 86400;
+    drop_control(0);
+    run_ms(60000);
+    ok(W.register_calls == 0 && status_of(0).state == TS_NODE_RUNNING,
+       "does not think its key has expired: control's clock decides");
+
+    printf("logout while waiting for the login\n");
+    expiry_world(NULL);
+    expire_alice();
+    run_until(alice_needs_login, 60000);
+    ts_node_logout(W.hosts[0].n, W.now);
+    W.hosts[0].wake = 1;
+    ok(run_until(alice_logged_out, 30000) && W.hosts[0].blob_len == 0, "LOGGED_OUT, nothing kept");
+    ok(W.logout_calls == 1 && W.nodes[0].logged_out, "and control was told");
+}
 
 // ------------------------------------------------------------------ tests
 
@@ -1437,6 +1694,8 @@ int main(void) {
            ts_node_resolve(W.hosts[0].n, "bob", &ip) < 0,
            "and nothing of the old identity is left to report or resolve");
     }
+
+    key_expiry_tests();
 
     for (i = 0; i < MAX_HOSTS; i++) free(W.hosts[i].mem);
     printf("\n%s\n", fails ? "NODE TESTS FAILED" : "all node tests passed");

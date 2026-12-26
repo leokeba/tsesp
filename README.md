@@ -699,6 +699,37 @@ rules written for the tests, whole and split at every byte; no board has yet
 been tried under a policy that blocks something, and this repository's own
 firmware has not been run with it.
 
+## When the node key expires
+
+A device's node key has an expiry date, 180 days after registration by default.
+After it, the tailnet stops accepting the device until it registers a new key.
+
+**For a device you will not be able to reach, register it with a tagged auth
+key.** Tagged devices have key expiry off by default. An untagged auth key
+stored on the device does not replace that: auth keys last 90 days at most, so
+it will be dead by the time the node key expires, and someone will have to open
+a login URL.
+
+When a key does expire, the engine makes a new one, tells control which key it
+replaces, and carries on as the same device at the same address:
+
+- With an auth key that control still takes, nobody has to do anything.
+- Otherwise it asks for a login (`TS_NODE_NEEDS_LOGIN`, `ts_node_login_url`).
+  The old key stays in storage until the new one is approved. After ten minutes
+  without an approval it asks about the old key again, so extending that key in
+  the admin console also brings the device back.
+- The expiry date is compared with control's clock, not the device's. A device
+  with a wrong date does not throw away a good key.
+
+Before this, an expired device never came back: it sent the same key again,
+about once a second, for as long as it was on. Refusals now back off up to a
+minute apart.
+
+`build/node_test` covers these cases against a simulated control server, along
+with a power cut and a Wi-Fi loss during the login wait. How the real server
+answers an expired key is assumed from the source of Tailscale's client: **no
+key has expired on a board yet.**
+
 ## Protocol notes (worked out from the Tailscale source)
 
 ```

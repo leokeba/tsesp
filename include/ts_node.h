@@ -136,7 +136,7 @@ typedef enum {
     TS_NODE_ERR_CONTROL,       // control plane unreachable or broke the session
     TS_NODE_ERR_AUTH,          // auth key or login refused
     TS_NODE_ERR_RATE_LIMITED,  // 429; backing off for minutes
-    TS_NODE_ERR_KEY_EXPIRED,   // and re-registration failed
+    TS_NODE_ERR_KEY_EXPIRED,   // cleared once a new key is registered
     TS_NODE_ERR_CLOCK,         // unix_time() says the clock is not set; no
                                // WireGuard handshake is possible without it
     TS_NODE_ERR_STATE_SAVE,    // state_save failed; keys are not persisted
@@ -245,10 +245,11 @@ typedef struct {
 typedef struct {
     const char *hostname;
     // NULL selects interactive login: the engine raises TS_NODE_EV_LOGIN_URL
-    // and waits. At most 127 characters. Real devices use a tagged, non-ephemeral key. When the node
-    // key has expired, re-registration uses this key if there is one; if the
-    // server refuses it, last_error becomes TS_NODE_ERR_AUTH and the node
-    // falls back to interactive login.
+    // and waits. At most 127 characters. Real devices use a tagged,
+    // non-ephemeral key: the node keys of tagged devices do not expire by
+    // default. When a node key does expire, the engine replaces it and stays
+    // the same device, using this key if control still takes it, and an
+    // interactive login if not.
     const char *auth_key;
     int         ephemeral;
 

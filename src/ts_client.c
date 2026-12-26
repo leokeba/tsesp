@@ -35,6 +35,18 @@ static void enter_backoff(ts_client *c, uint32_t now_ms, uint32_t base) {
     }
 }
 
+static void refused(ts_client *c, uint32_t now_ms) {
+    if (!c->refused_ms || (uint32_t)(now_ms - c->refused_at_ms) > TS_REFUSED_FORGET_MS)
+        c->refused_ms = TS_BACKOFF_MIN_MS;
+    c->refused_at_ms = now_ms;
+    c->registered = 0;
+    c->have_login_url = 0;
+    c->login_shown = 0;
+    enter_backoff(c, now_ms, c->refused_ms);
+    c->refused_ms *= 2;
+    if (c->refused_ms > TS_BACKOFF_MAX_MS) c->refused_ms = TS_BACKOFF_MAX_MS;
+}
+
 static void reset_backoff(ts_client *c) {
     c->backoff_ms = TS_BACKOFF_MIN_MS;
     c->attempt = 0;
@@ -164,8 +176,10 @@ void ts_client_report(ts_client *c, ts_action_kind kind, ts_result result,
             reset_backoff(c);
             c->state = TS_STATE_RUNNING;
         } else if (result == TS_ERR_NEEDS_LOGIN) {
+            // The same URL again is as good as a new one once we gave the
+            // last one up.
             if (login_url && login_url[0] &&
-                strcmp(login_url, c->login_url) != 0) {
+                (!c->have_login_url || strcmp(login_url, c->login_url) != 0)) {
                 snprintf(c->login_url, sizeof(c->login_url), "%s", login_url);
                 c->login_url_at_ms = now_ms;
                 c->have_login_url = 1;
@@ -174,11 +188,7 @@ void ts_client_report(ts_client *c, ts_action_kind kind, ts_result result,
             c->state = TS_STATE_AWAITING_LOGIN;
             c->next_at_ms = now_ms + TS_LOGIN_POLL_MS;
         } else if (result == TS_ERR_AUTH) {
-            // Our node key is no longer accepted: start over as a new device.
-            c->registered = 0;
-            c->have_login_url = 0;
-            c->login_shown = 0;
-            enter_backoff(c, now_ms, c->backoff_ms);
+            refused(c, now_ms);
         }
         return;
 
@@ -191,8 +201,8 @@ void ts_client_report(ts_client *c, ts_action_kind kind, ts_result result,
             c->next_at_ms = now_ms + jitter(c, TS_BACKOFF_MIN_MS);
             c->connected = 0;
         } else if (result == TS_ERR_AUTH) {
-            c->registered = 0;
-            enter_backoff(c, now_ms, c->backoff_ms);
+            // Our node key is no longer accepted: register again.
+            refused(c, now_ms);
         } else {
             enter_backoff(c, now_ms, c->backoff_ms);
         }

@@ -164,6 +164,28 @@ static void load_state(ts_node *n) {
     n->have_keys = 1;
 }
 
+void node_make_next_key(ts_node *n) {
+    if (n->have_next) return;
+    new_key(n, n->next_priv);
+    x25519_base(n->next_pub, n->next_priv);
+    n->have_next = 1;
+}
+
+void node_drop_next_key(ts_node *n) {
+    memset(n->next_priv, 0, 32);
+    memset(n->next_pub, 0, 32);
+    n->have_next = 0;
+    n->use_next = 0;
+}
+
+void node_take_next_key(ts_node *n) {
+    memcpy(n->node_priv, n->next_priv, 32);
+    memcpy(n->node_pub, n->next_pub, 32);
+    node_drop_next_key(n);
+    node_net_rekeyed(n);
+    n->have_netmap = 0;
+}
+
 // ----------------------------------------------------------------- lifecycle
 
 ts_node *ts_node_init(void *mem, size_t size, const ts_node_config *cfg) {
@@ -292,6 +314,8 @@ int ts_node_start(ts_node *n, uint32_t now_ms) {
     }
     if (!n->have_keys) load_state(n);
     n->was_registered = 0;
+    n->use_next = 0;
+    n->old_vouched = 0;
     ts_client_init(&n->client, n->registered, client_seed(n));
     node_net_init(n);
     n->started = 1;
@@ -383,6 +407,7 @@ void node_finish_logout(ts_node *n) {
     memset(n->disco_priv, 0, 32);
     memset(n->node_pub, 0, 32);
     memset(n->disco_pub, 0, 32);
+    node_drop_next_key(n);
     n->have_keys = 0;
     n->registered = 0;
     n->logout_wanted = 0;

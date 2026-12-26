@@ -53,6 +53,8 @@ typedef enum {
 // anyone's servers.
 #define TS_BACKOFF_MIN_MS   1000u
 #define TS_BACKOFF_MAX_MS   60000u
+// A refusal starts slow again only after this long without another.
+#define TS_REFUSED_FORGET_MS 600000u
 #define TS_BACKOFF_RATE_MS  300000u   // after a 429, wait five minutes
 // A login URL is not useful forever; ask for a fresh one rather than showing
 // a stale one indefinitely.
@@ -71,6 +73,10 @@ typedef struct {
     uint32_t next_at_ms;          // when the current wait ends
     uint32_t backoff_ms;
     uint32_t attempt;             // consecutive failures
+    // Refusals back off on their own: they come over connections that work,
+    // and each of those resets backoff_ms.
+    uint32_t refused_ms;          // the next wait after one; 0 before the first
+    uint32_t refused_at_ms;
     uint32_t login_url_at_ms;
     char     login_url[TS_LOGIN_URL_MAX];
     int      have_login_url;

@@ -1011,6 +1011,15 @@ void node_net_link_changed(ts_node *n) {
     node_update_endpoints(n);
 }
 
+void node_net_rekeyed(ts_node *n) {
+    // Relays and peers know us by our node key, so nothing agreed under the
+    // old one is of use. The network is the same: our mapping still holds.
+    node_net_close(n);
+    reset_data_path(n);
+    n->stun_next_ms = n->now;
+    node_update_endpoints(n);
+}
+
 void node_net_tick(ts_node *n) {
     int i;
 

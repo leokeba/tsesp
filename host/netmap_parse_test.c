@@ -97,6 +97,8 @@ int main(void) {
         ok(p.info.has_self && p.info.has_derp_map && p.info.full_peers,
            "a full map says it carried our record, the DERP map and every peer");
         ok(p.info.self_key_expiry == 1803902400, "our key expiry, in Unix seconds");
+        ok(!p.info.self_expired && p.info.control_time == 0,
+           "not expired, and no control time, when the message says neither");
         ok(npeers == 1 && last_peer.id == 2 && last_peer.expired, "an expired peer is marked");
 
         r = region(&p.info, 1);
@@ -125,6 +127,13 @@ int main(void) {
 
         feed(&p, "{\"Node\":{\"ID\":7,\"KeyExpiry\":\"0001-01-01T00:00:00Z\"}}", pass);
         ok(p.info.has_self && p.info.self_key_expiry == 0, "a key that never expires is 0");
+
+        feed(&p, "{\"ControlTime\":\"2027-03-01T12:00:00.123456Z\","
+                 "\"Node\":{\"ID\":7,\"Expired\":true}}", pass);
+        ok(p.info.self_expired && p.info.control_time == 1803902400,
+           "our own key marked expired, and control's clock");
+        feed(&p, "{\"KeepAlive\":true}", pass);
+        ok(!p.info.self_expired && p.info.control_time == 0, "neither carries over to the next message");
     }
 
     for (pass = 0; pass < 2; pass++) {

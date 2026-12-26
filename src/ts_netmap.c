@@ -483,6 +483,14 @@ static void on_value(void *ctx, const char *path, const char *v, size_t len,
         p->info.self_key_expiry = ts_netmap_parse_time(v, len);
         return;
     }
+    if (strcmp(path, "Node.Expired") == 0) {
+        p->info.self_expired = type == JSON_TRUE;
+        return;
+    }
+    if (strcmp(path, "ControlTime") == 0 && type == JSON_STRING) {
+        p->info.control_time = ts_netmap_parse_time(v, len);
+        return;
+    }
     if (strcmp(path, "Node.DiscoKey") == 0 && type == JSON_STRING) {
         p->info.self_has_disco = 1;
         return;
@@ -623,6 +631,8 @@ static void start_message(ts_netmap_parser *p) {
     p->info.self_has_allowed_ips = 0;
     p->info.self_has_disco = 0;
     p->info.self_key_expiry = 0;
+    p->info.self_expired = 0;
+    p->info.control_time = 0;
     p->info.has_self = 0;
     p->info.has_derp_map = 0;
     p->info.full_peers = 0;

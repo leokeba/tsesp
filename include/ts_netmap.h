@@ -100,6 +100,10 @@ typedef struct {
     // from a tagged auth key) or the record did not say. Past it, control
     // stops answering for this key and the device has to register again.
     int64_t self_key_expiry;
+    int     self_expired;     // control says it already has
+    // Control's own clock when it sent this message, in Unix seconds; 0 if
+    // the message did not say. What self_key_expiry is to be compared with.
+    int64_t control_time;
     // Subnet routes the control plane has approved for us. Advertising a
     // route is one-sided: it does nothing until somebody clicks approve in
     // the admin console, and until then peers are never told to send that

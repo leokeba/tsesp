@@ -29,6 +29,7 @@ int ts_control_connect(ts_control *tc, ts_io *raw, const char *host,
 
 typedef struct {
     const uint8_t *node_pub;      // 32 bytes
+    const uint8_t *old_node_pub;  // the key node_pub replaces, or NULL
     const char    *hostname;
     const char    *auth_key;      // NULL asks for an interactive login URL
     const char    *followup;      // set to the previous AuthURL when re-polling
