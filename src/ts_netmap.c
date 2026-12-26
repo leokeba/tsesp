@@ -217,6 +217,7 @@ int64_t ts_netmap_parse_time(const char *v, size_t len) {
 static int is_peer_object(const char *path, int *from_changed) {
     if (strcmp(path, "Peers[]") == 0)        { *from_changed = 0; return 1; }
     if (strcmp(path, "PeersChanged[]") == 0) { *from_changed = 1; return 1; }
+    if (strcmp(path, "PeersChangedPatch[]") == 0) { *from_changed = 1; return 1; }
     return 0;
 }
 
@@ -225,6 +226,7 @@ static int is_peer_object(const char *path, int *from_changed) {
 static const char *peer_field(const char *path) {
     if (strncmp(path, "Peers[].", 8) == 0) return path + 8;
     if (strncmp(path, "PeersChanged[].", 15) == 0) return path + 15;
+    if (strncmp(path, "PeersChangedPatch[].", 20) == 0) return path + 20;
     return NULL;
 }
 
@@ -374,6 +376,12 @@ static void on_enter(void *ctx, const char *path, int is_array) {
         memset(&p->peer, 0, sizeof(p->peer));
         p->peer.from_changed = from_changed;
         p->in_peer = 1;
+        p->in_patch = strcmp(path, "PeersChangedPatch[]") == 0;
+        return;
+    }
+    if (is_array && p->in_peer) {
+        const char *field = peer_field(path);
+        if (field && strcmp(field, "Endpoints") == 0) p->peer.has_endpoints = 1;
         return;
     }
     if (is_array && strcmp(path, "Peers") == 0) { p->info.full_peers = 1; return; }
@@ -397,6 +405,11 @@ static void on_leave(void *ctx, const char *path, int is_array) {
     if (pf_leave(p, path, is_array)) return;
     if (!is_array && is_peer_object(path, &from_changed) && p->in_peer) {
         p->in_peer = 0;
+        if (p->in_patch) {
+            p->info.patch_count++;
+            if (p->patch_cb && p->peer.id) p->patch_cb(p->cb_ctx, &p->peer);
+            return;
+        }
         p->info.peer_count++;
         if (p->peer_cb) p->peer_cb(p->cb_ctx, &p->peer);
         return;
@@ -436,9 +449,15 @@ static void on_value(void *ctx, const char *path, const char *v, size_t len,
         if (p->removed_cb) p->removed_cb(p->cb_ctx, parse_u64(v, len));
         return;
     }
-    if (strncmp(path, "PeersChangedPatch[]", 19) == 0) {
-        // Counted, not applied: see ts_netmap_info.unapplied_patches.
-        if (strcmp(path, "PeersChangedPatch[].NodeID") == 0) p->info.unapplied_patches++;
+    // {"<node id>": true}, for a peer that came or went and nothing more.
+    if (strncmp(path, "OnlineChange.", 13) == 0) {
+        if (type != JSON_TRUE && type != JSON_FALSE) return;
+        memset(pe, 0, sizeof(*pe));
+        pe->id = parse_u64(path + 13, strlen(path + 13));
+        pe->has_online = 1;
+        pe->online = type == JSON_TRUE;
+        p->info.patch_count++;
+        if (p->patch_cb && pe->id) p->patch_cb(p->cb_ctx, pe);
         return;
     }
     if (strcmp(path, "Node.ID") == 0 && type == JSON_NUMBER) {
@@ -521,7 +540,7 @@ static void on_value(void *ctx, const char *path, const char *v, size_t len,
     field = peer_field(path);
     if (!field) return;
 
-    if (strcmp(field, "ID") == 0 && type == JSON_NUMBER)
+    if (strcmp(field, p->in_patch ? "NodeID" : "ID") == 0 && type == JSON_NUMBER)
         pe->id = parse_u64(v, len);
     else if (strcmp(field, "Key") == 0 && type == JSON_STRING)
         pe->has_node_key = parse_prefixed_key(v, len, "nodekey:", pe->node_key) == 0;
@@ -532,7 +551,7 @@ static void on_value(void *ctx, const char *path, const char *v, size_t len,
             set_str(pe->addrs[pe->naddrs++], TS_ADDR_STR, v, len);
     } else if (strcmp(field, "Endpoints[]") == 0 && type == JSON_STRING) {
         peer_add_endpoint(p, pe, v, len);
-    } else if (strcmp(field, "HomeDERP") == 0 && type == JSON_NUMBER) {
+    } else if (strcmp(field, p->in_patch ? "DERPRegion" : "HomeDERP") == 0 && type == JSON_NUMBER) {
         char tmp[12];
         set_str(tmp, sizeof(tmp), v, len);
         pe->home_derp = (uint16_t)atoi(tmp);
@@ -550,12 +569,16 @@ static void on_value(void *ctx, const char *path, const char *v, size_t len,
                 pe->home_derp = (uint16_t)atoi(tmp);
             }
         }
+    } else if (strcmp(field, "KeyExpiry") == 0 && type == JSON_STRING) {
+        pe->has_key_expiry = 1;
+        pe->key_expiry = ts_netmap_parse_time(v, len);
     } else if (strcmp(field, "Expired") == 0) {
         pe->expired = type == JSON_TRUE;
     } else if (strcmp(field, "IsJailed") == 0 || strcmp(field, "UnsignedPeerAPIOnly") == 0) {
         if (type == JSON_TRUE) pe->jailed = 1;
     } else if (strcmp(field, "Online") == 0) {
-        pe->has_online = 1;
+        // null in a patch: not part of the change.
+        pe->has_online = type == JSON_TRUE || type == JSON_FALSE;
         pe->online = (type == JSON_TRUE);
     } else if (type == JSON_STRING &&
                (strcmp(field, "ComputedName") == 0 ||
@@ -576,6 +599,10 @@ void ts_netmap_parser_on_message(ts_netmap_parser *p, ts_netmap_msg_cb cb) {
 
 void ts_netmap_parser_on_raw(ts_netmap_parser *p, ts_netmap_raw_cb cb) {
     p->raw_cb = cb;
+}
+
+void ts_netmap_parser_on_patch(ts_netmap_parser *p, ts_peer_patch_cb cb) {
+    p->patch_cb = cb;
 }
 
 void ts_netmap_parser_on_filter(ts_netmap_parser *p, ts_netmap_filter_cb cb) {

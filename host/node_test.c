@@ -138,6 +138,8 @@ static struct {
     stream_t streams[MAX_STREAMS];
     host_t   hosts[MAX_HOSTS];
     int      nhosts;
+    int      firewall;          // host 0 hears only from those it has sent to
+    int      opened[MAX_HOSTS];
     dgram    q[256];
     int      qn;
     int      block_direct;
@@ -922,6 +924,8 @@ static void deliver(void) {
         if (t < 0 || W.block_direct || d->dport != 41641) continue;
         to = &W.hosts[t];
         if (!to->link || !from->link || !to->n) continue;
+        if (d->from == 0) W.opened[t] = 1;
+        if (W.firewall && t == 0 && !W.opened[d->from]) continue;
         memset(&src, 0, sizeof(src));
         // Same LAN: seen at its LAN address; otherwise through its NAT.
         disco_ipv4_mapped(src.b, memcmp(d->dst, to->lan, 4) == 0 ? from->lan : from->pub);
@@ -1215,6 +1219,67 @@ int main(void) {
         run_ms(8000);
         ok(send_and_wait(0, 1, "open", &rc), "and traffic flows");
         run_ms(4000);
+    }
+
+    printf("changes to a peer without its whole record\n");
+    {
+        ts_node_peer_info pi;
+        char msg[256], hex[65];
+        int ev = W.hosts[0].ev[TS_NODE_EV_PEERS];
+        ok(ts_node_peer_at(W.hosts[0].n, 0, &pi) == 0 && pi.id == 2 && pi.online &&
+           pi.home_region == 7, "bob is online, at relay 7");
+        push(1, "{\"PeersChangedPatch\":[{\"NodeID\":2,\"Online\":false,\"DERPRegion\":9}]}");
+        run_ms(200);
+        ts_node_peer_at(W.hosts[0].n, 0, &pi);
+        ok(!pi.online && pi.home_region == 9 && strcmp(pi.name, "bob") == 0 &&
+           W.hosts[0].ev[TS_NODE_EV_PEERS] > ev, "a patch moves him, and says so");
+        ok(send_and_wait(0, 1, "same session", &rc) && rc == TS_NODE_TX_SENT,
+           "without disturbing the session");
+        push(1, "{\"PeersChangedPatch\":[{\"NodeID\":2,\"DERPRegion\":7},{\"NodeID\":77,"
+             "\"Online\":true}],\"OnlineChange\":{\"2\":true}}");
+        run_ms(200);
+        ts_node_peer_at(W.hosts[0].n, 0, &pi);
+        ok(pi.online && pi.home_region == 7 && status_of(0).peers_known == 1,
+           "OnlineChange brings him back; a patch for a stranger adds nobody");
+
+        push(1, "{\"PeersChangedPatch\":[{\"NodeID\":2,\"KeyExpiry\":\"2020-01-01T00:00:00Z\"}]}");
+        run_ms(200);
+        ok(!send_and_wait(0, 1, "expired", &rc) && rc == TS_NODE_TX_NO_PATH,
+           "nothing is sent to a key that has expired");
+        push(1, "{\"PeersChangedPatch\":[{\"NodeID\":2,\"KeyExpiry\":\"2036-01-01T00:00:00Z\"}]}");
+        run_ms(200);
+        ok(resend_until(0, 1, "renewed", 20000) >= 0, "until it is extended");
+
+        push(1, "{\"PeersChangedPatch\":[{\"NodeID\":2,\"Key\":\"nodekey:"
+             "0900000000000000000000000000000000000000000000000000000000000000\"}]}");
+        run_ms(200);
+        ok(!send_and_wait(0, 1, "wrong key", &rc) && rc == TS_NODE_TX_STAGED,
+           "a new key ends the session made with the old one");
+        hex32(hex, W.nodes[1].node_key);
+        snprintf(msg, sizeof(msg), "{\"PeersChangedPatch\":[{\"NodeID\":2,\"Key\":\"nodekey:%s\"}]}", hex);
+        push(1, msg);
+        run_ms(200);
+        ok(resend_until(0, 1, "right key", 20000) >= 0, "and the right one makes another");
+
+        // Alice restarts behind a firewall and is not told where bob is.
+        // Only she can open a direct path, and only once she knows.
+        i = W.nodes[1].neps;
+        W.nodes[1].neps = 0;
+        W.firewall = 1;
+        memset(W.opened, 0, sizeof(W.opened));
+        host_boot(0, AUTH_KEY, default_limits());
+        ok(run_until(all_running, 20000) && resend_until(0, 1, "hello again", 20000) >= 0,
+           "alice restarts, knowing no address for bob");
+        run_ms(15000);
+        ok(path_to(0, 1) == TS_NODE_PATH_RELAY, "so they are relayed");
+        W.nodes[1].neps = i;
+        snprintf(msg, sizeof(msg), "{\"PeersChangedPatch\":[{\"NodeID\":2,\"Endpoints\":[\"%s\"]}]}",
+                 W.nodes[1].eps[0]);
+        push(1, msg);
+        run_ms(8000);
+        ok(path_to(0, 1) == TS_NODE_PATH_DIRECT, "until a patch brings his endpoints");
+        ok(send_and_wait(0, 1, "direct again", &rc) && rc == TS_NODE_TX_SENT, "and traffic flows");
+        W.firewall = 0;
     }
 
     printf("relay only\n");

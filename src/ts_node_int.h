@@ -263,6 +263,7 @@ void node_net_tick(ts_node *n);
 void node_net_close(ts_node *n);
 void node_net_link_changed(ts_node *n);
 void node_peer_from_netmap(ts_node *n, const ts_peer *pe);
+void node_peer_patch(ts_node *n, const ts_peer *pe);
 void node_peer_removed(ts_node *n, uint64_t id);
 void node_peers_sweep(ts_node *n);
 void node_derp_map(ts_node *n, const ts_netmap_info *info);

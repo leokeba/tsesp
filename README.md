@@ -776,6 +776,10 @@ doesn't depend on two cores. Still untried, though.
   the faster code has not been measured on this chip.
 - At most 8 WireGuard peers and 16 path-discovery peers at a time (build-time
   constants).
+- A peer that did not fit in the engine's table stays out when control later
+  says only that it has come online: a change to a peer does not carry enough to
+  add it. It gets another chance with the next full netmap. Peers named in
+  `wanted_peers` are given room first.
 - An IPv6 tailnet address is assigned but never used; everything runs over
   IPv4.
 

@@ -179,6 +179,10 @@ static void on_peer(void *ctx, const ts_peer *pe) {
     node_peer_from_netmap((ts_node *)ctx, pe);
 }
 
+static void on_patch(void *ctx, const ts_peer *pe) {
+    node_peer_patch((ts_node *)ctx, pe);
+}
+
 static void on_removed(void *ctx, uint64_t id) {
     node_peer_removed((ts_node *)ctx, id);
 }
@@ -420,6 +424,7 @@ static void start_request(ts_node *n) {
         ts_netmap_parser_init(&n->parser, on_peer, n);
         ts_netmap_parser_on_message(&n->parser, on_message);
         ts_netmap_parser_on_removed(&n->parser, on_removed);
+        ts_netmap_parser_on_patch(&n->parser, on_patch);
         ts_netmap_parser_on_filter(&n->parser, on_filter);
         ts_filter_new_session(&n->filter);
         ts_netmap_set_local_v4(&n->parser, n->lan_v4, n->lan_prefix);

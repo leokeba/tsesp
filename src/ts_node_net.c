@@ -763,6 +763,47 @@ static int peer_slot(ts_node *n, int important) {
     return -1;
 }
 
+// The best few IPv4 endpoints, by the parser's score.
+static void peer_endpoints(node_peer *p, const ts_peer *pe) {
+    int i;
+    p->neps = 0;
+    for (i = 0; i < pe->nendpoints; i++) {
+        uint8_t v4[4];
+        uint16_t port;
+        int k, worst = -1;
+        if (parse_ep(pe->endpoints[i], v4, &port) != 0) continue;
+        if (p->neps < NODE_PEER_EPS) {
+            k = p->neps++;
+        } else {
+            for (k = 0; k < NODE_PEER_EPS; k++)
+                if (worst < 0 || p->ep_score[k] < p->ep_score[worst]) worst = k;
+            if (p->ep_score[worst] >= pe->endpoint_score[i]) continue;
+            k = worst;
+        }
+        memcpy(p->ep_ip[k], v4, 4);
+        p->ep_port[k] = port;
+        p->ep_score[k] = pe->endpoint_score[i];
+    }
+}
+
+// Brings the peer's session, if it has one, in line with its record.
+static void peer_refresh(ts_node *n, int pi, int key_changed) {
+    node_peer *p = &n->peers[pi];
+    node_session *s;
+
+    n->peers_changed = 1;
+    if (p->session < 0) return;
+    if (key_changed || p->expired) { session_free(n, p->session); return; }
+    if (!p->has_disco) return;
+    s = &n->sessions[p->session];
+    if (s->path < 0)
+        s->path = (int16_t)ts_path_add_peer(&n->path, p->id, p->disco_key,
+                                            p->node_key, p->home_derp);
+    else
+        ts_path_add_peer(&n->path, p->id, p->disco_key, p->node_key, p->home_derp);
+    session_add_candidates(n, s, p);
+}
+
 void node_peer_from_netmap(ts_node *n, const ts_peer *pe) {
     char name[TS_NODE_NAME_MAX];
     node_peer *p;
@@ -812,40 +853,40 @@ void node_peer_from_netmap(ts_node *n, const ts_peer *pe) {
             break;
         }
     }
-    // The best few IPv4 endpoints, by the parser's score.
-    p->neps = 0;
-    for (i = 0; i < pe->nendpoints; i++) {
-        uint8_t v4[4];
-        uint16_t port;
-        int k, worst = -1;
-        if (parse_ep(pe->endpoints[i], v4, &port) != 0) continue;
-        if (p->neps < NODE_PEER_EPS) {
-            k = p->neps++;
-        } else {
-            for (k = 0; k < NODE_PEER_EPS; k++)
-                if (worst < 0 || p->ep_score[k] < p->ep_score[worst]) worst = k;
-            if (p->ep_score[worst] >= pe->endpoint_score[i]) continue;
-            k = worst;
-        }
-        memcpy(p->ep_ip[k], v4, 4);
-        p->ep_port[k] = port;
-        p->ep_score[k] = pe->endpoint_score[i];
-    }
+    peer_endpoints(p, pe);
+    peer_refresh(n, pi, key_changed);
+}
 
-    if (p->session >= 0) {
-        node_session *s = &n->sessions[p->session];
-        if (key_changed || p->expired) {
-            session_free(n, p->session);
-        } else if (p->has_disco) {
-            if (s->path < 0)
-                s->path = (int16_t)ts_path_add_peer(&n->path, p->id, p->disco_key,
-                                                    p->node_key, p->home_derp);
-            else
-                ts_path_add_peer(&n->path, p->id, p->disco_key, p->node_key, p->home_derp);
-            session_add_candidates(n, s, p);
-        }
+// A change to a peer we know. One we do not is ignored: control may be
+// talking about a peer the table had no room for, and a patch does not say
+// enough to add it.
+void node_peer_patch(ts_node *n, const ts_peer *pe) {
+    int pi = find_peer(n, pe->id), key_changed = 0;
+    node_peer *p;
+
+    if (pi < 0) return;
+    if (!pe->has_node_key && !pe->has_disco_key && !pe->has_online && !pe->has_endpoints &&
+        !pe->has_key_expiry && !pe->home_derp)
+        return;                         // LastSeen, capabilities: nothing we keep
+    p = &n->peers[pi];
+    if (pe->has_node_key && memcmp(p->node_key, pe->node_key, 32) != 0) {
+        memcpy(p->node_key, pe->node_key, 32);
+        memset(p->last_ts, 0, sizeof(p->last_ts));
+        key_changed = 1;
     }
-    n->peers_changed = 1;
+    if (pe->has_disco_key) {
+        memcpy(p->disco_key, pe->disco_key, 32);
+        p->has_disco = 1;
+    }
+    if (pe->has_online) p->online = (uint8_t)pe->online;
+    if (pe->home_derp) p->home_derp = pe->home_derp;
+    if (pe->has_endpoints) peer_endpoints(p, pe);
+    if (pe->has_key_expiry) {
+        // A whole record says Expired; a patch only gives the time.
+        int64_t t = node_unix_time(n);
+        p->expired = pe->key_expiry && t > 0 && pe->key_expiry <= t;
+    }
+    peer_refresh(n, pi, key_changed);
 }
 
 void node_peer_removed(ts_node *n, uint64_t id) {

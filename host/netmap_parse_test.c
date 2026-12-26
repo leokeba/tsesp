@@ -25,6 +25,15 @@ static void on_peer(void *ctx, const ts_peer *pe) {
     npeers++;
 }
 
+static ts_peer patches[8];
+static int npatches;
+
+static void on_patch(void *ctx, const ts_peer *pe) {
+    (void)ctx;
+    if (npatches < 8) patches[npatches] = *pe;
+    npatches++;
+}
+
 static void feed(ts_netmap_parser *p, const char *json, int bytewise) {
     uint8_t hdr[4];
     size_t n = strlen(json), i;
@@ -116,6 +125,41 @@ int main(void) {
 
         feed(&p, "{\"Node\":{\"ID\":7,\"KeyExpiry\":\"0001-01-01T00:00:00Z\"}}", pass);
         ok(p.info.has_self && p.info.self_key_expiry == 0, "a key that never expires is 0");
+    }
+
+    for (pass = 0; pass < 2; pass++) {
+        static ts_netmap_parser q;
+        printf("changes to known peers, %s\n", pass ? "a byte at a time" : "whole");
+        ts_netmap_parser_init(&q, on_peer, NULL);
+        ts_netmap_parser_on_patch(&q, on_patch);
+        npeers = npatches = 0;
+        feed(&q, "{\"PeersChangedPatch\":["
+             "{\"NodeID\":3,\"DERPRegion\":9,\"Endpoints\":[\"198.51.100.3:41641\"],"
+              "\"CapMap\":{\"x\":[{\"Endpoints\":[\"1.1.1.1:1\"],\"NodeID\":8}]}},"
+             "{\"NodeID\":4,\"Key\":\"nodekey:"
+              "0000000000000000000000000000000000000000000000000000000000000007\","
+              "\"DiscoKey\":\"discokey:"
+              "0000000000000000000000000000000000000000000000000000000000000008\","
+              "\"KeyExpiry\":\"2027-03-01T12:00:00Z\",\"Online\":false},"
+             "{\"NodeID\":5,\"Endpoints\":[],\"Online\":null,\"Key\":null},"
+             "{\"DERPRegion\":2}],"
+             "\"OnlineChange\":{\"6\":true,\"7\":false,\"x\":true}}", pass);
+        ok(npatches == 5 && npeers == 0, "one call each, none of them as a new peer, "
+           "none without an id");
+        ok(patches[0].id == 3 && patches[0].home_derp == 9 && patches[0].nendpoints == 1 &&
+           strcmp(patches[0].endpoints[0], "198.51.100.3:41641") == 0 &&
+           !patches[0].has_node_key && !patches[0].has_disco_key && !patches[0].has_online &&
+           !patches[0].has_key_expiry, "relay and endpoints, and nothing it did not say");
+        ok(patches[1].id == 4 && patches[1].has_node_key && patches[1].node_key[31] == 7 &&
+           patches[1].has_disco_key && patches[1].disco_key[31] == 8 &&
+           patches[1].has_key_expiry && patches[1].key_expiry == 1803902400 &&
+           patches[1].has_online && !patches[1].online && !patches[1].has_endpoints,
+           "keys, expiry and offline");
+        ok(patches[2].id == 5 && patches[2].has_endpoints && !patches[2].nendpoints &&
+           !patches[2].has_online && !patches[2].has_node_key,
+           "an empty endpoint list is a change, null is not");
+        ok(patches[3].id == 6 && patches[3].online && patches[4].id == 7 &&
+           patches[4].has_online && !patches[4].online, "OnlineChange");
     }
 
     printf("the local network belongs to each parser\n");

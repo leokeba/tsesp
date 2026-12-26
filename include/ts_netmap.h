@@ -34,6 +34,7 @@ typedef struct {
     char     endpoints[TS_MAX_ENDPOINTS][TS_ADDR_STR];
     uint8_t  endpoint_score[TS_MAX_ENDPOINTS];
     int      nendpoints;
+    int      has_endpoints;          // the list was there, even if empty
     int      dropped_endpoints;      // did not beat anything we already had
     uint16_t home_derp;
     int      online;
@@ -41,6 +42,8 @@ typedef struct {
     // Control marks a peer whose node key has expired. Its key is no good
     // for a handshake any more, so nothing should be sent to it.
     int      expired;
+    int64_t  key_expiry;             // Unix seconds, 0 for never
+    int      has_key_expiry;
     // May answer us but not start anything: shared into the tailnet, or not
     // signed by its lock, whatever the packet filter says.
     int      jailed;
@@ -112,10 +115,7 @@ typedef struct {
     char domain[TS_NAME_STR];
     int  peer_count;
     int  message_count;
-    // The server sends incremental patches for peers it has already
-    // described. We do not apply them yet, so a non-zero count here means
-    // some endpoint data is staler than it could be.
-    int  unapplied_patches;
+    int  patch_count;         // changes to peers already described
 
     // A handful of relays from the DERP map. The stale derpN.tailscale.com
     // names do not resolve to anything useful any more; these are the real
@@ -128,6 +128,11 @@ typedef void (*ts_peer_cb)(void *ctx, const ts_peer *peer);
 
 // A peer left the tailnet or is no longer visible to us.
 typedef void (*ts_peer_removed_cb)(void *ctx, uint64_t node_id);
+
+// A change to a peer control described earlier (PeersChangedPatch and
+// OnlineChange). Only `id` and what the has_* fields mark mean anything, plus
+// home_derp when it is not 0; the rest stays as it was.
+typedef void (*ts_peer_patch_cb)(void *ctx, const ts_peer *patch);
 
 // Fired once per complete framed message. Return non-zero to stop reading,
 // which is how a one-shot fetch ends a streaming connection.
@@ -153,6 +158,7 @@ typedef struct {
     ts_netmap_info info;
     ts_peer        peer;
     int            in_peer;
+    int            in_patch;   // ... and it is a patch, not a whole record
     ts_derp_region derp_node;  // the DERP node being read, until it ends
     int            in_derp_node;
     int            derp_node_stun_only;
@@ -167,6 +173,7 @@ typedef struct {
 
     ts_peer_cb        peer_cb;
     ts_peer_removed_cb removed_cb;
+    ts_peer_patch_cb  patch_cb;
     ts_netmap_msg_cb  msg_cb;
     ts_netmap_raw_cb  raw_cb;
     ts_netmap_filter_cb filter_cb;
@@ -192,6 +199,7 @@ int64_t ts_netmap_parse_time(const char *v, size_t len);
 // Optional: called after each complete message.
 void ts_netmap_parser_on_message(ts_netmap_parser *p, ts_netmap_msg_cb cb);
 void ts_netmap_parser_on_removed(ts_netmap_parser *p, ts_peer_removed_cb cb);
+void ts_netmap_parser_on_patch(ts_netmap_parser *p, ts_peer_patch_cb cb);
 void ts_netmap_parser_on_filter(ts_netmap_parser *p, ts_netmap_filter_cb cb);
 void ts_netmap_parser_on_raw(ts_netmap_parser *p, ts_netmap_raw_cb cb);
 
