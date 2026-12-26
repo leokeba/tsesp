@@ -373,6 +373,14 @@ static void cb_on_event(void *ctx, const ts_node_event *ev) {
         else printf("[%7.2f] login URL pending (%zu chars; -U shows it)\n", elapsed(g_t0), strlen(url));
         break;
     }
+    case TS_NODE_EV_ROUTES: {
+        // Never raised while max_routes is 0, which this probe leaves it at.
+        ts_node_status st;
+        ts_node_get_status(P.node, &st);
+        printf("[%7.2f] subnets: %u in use, %u left out\n", elapsed(g_t0),
+               st.routes, st.routes_dropped);
+        break;
+    }
     case TS_NODE_EV_PEERS: {
         ts_node_status st;
         ts_node_get_status(P.node, &st);
