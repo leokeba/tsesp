@@ -252,7 +252,11 @@ void ts_path_tick(ts_path_engine *e) {
 
         if (p->best >= 0) {
             ts_path *b = &p->paths[p->best];
-            if (since(t, b->last_ping_ms) >= TS_KEEPALIVE_MS) send_ping(e, p, b);
+            uint32_t idle = since(t, b->last_ping_ms);
+            // Asked again soon if there was no answer: the next keepalive
+            // would come after the path had been given up as stale.
+            int unanswered = since(t, b->last_pong_ms) > idle;
+            if (idle >= (unanswered ? TS_PROBE_TIMEOUT_MS : TS_KEEPALIVE_MS)) send_ping(e, p, b);
         }
 
         // Probe hard while there is no path at all; once one works, look for

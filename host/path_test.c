@@ -197,6 +197,38 @@ int main(void) {
         ok(best == NULL, "bağlantı kesilince yol düştü, ısrar etmedi");
     }
 
+    printf("one lost keepalive\n");
+    {
+        sim_net net;
+        int a, b, gone = 0;
+        uint32_t sent, i;
+
+        sim_net_init(&net, 15);
+        a = sim_add_host(&net, "A", "78.190.240.153", 41641, NULL);
+        b = sim_add_host(&net, "B", "85.106.118.217", 41641, NULL);
+        sim_start(&net);
+        sim_host_learn_public(&net, a);
+        sim_host_learn_public(&net, b);
+        sim_introduce(&net, a, b, 3);
+        sim_introduce(&net, b, a, 3);
+        sim_run(&net, 5000);
+        ok(ts_path_best(&net.hosts[a].eng, 0) != NULL, "a path is up");
+
+        // The wire is cut just while the next ping is on it.
+        sent = net.hosts[a].eng.pings_sent;
+        net.partitioned = 1;
+        for (i = 0; i < 30000 && net.hosts[a].eng.pings_sent == sent; i++) sim_run(&net, 1);
+        sim_run(&net, 100);
+        net.partitioned = 0;
+        ok(net.hosts[a].eng.pings_sent > sent, "the keepalive that is lost");
+        for (i = 0; i < 4000; i++) {
+            sim_run(&net, 10);
+            if (!ts_path_best(&net.hosts[a].eng, 0)) gone++;
+        }
+        printf("    (no path for %d ms)\n", gone * 10);
+        ok(gone == 0, "does not cost the path");
+    }
+
     printf("\n%s\n", fails ? "PATH TESTS FAILED" : "all path discovery tests passed");
     return fails ? 1 : 0;
 }
