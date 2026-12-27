@@ -212,6 +212,7 @@ struct ts_node {
     // The map session.
     ts_netmap_parser parser;
     int       map_failed;
+    char      refusal[64];          // what control said instead of a netmap
     uint32_t  map_rx_ms;           // last byte of netmap, for the watchdog
     int       have_netmap;
 

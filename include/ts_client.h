@@ -73,8 +73,8 @@ typedef struct {
     uint32_t next_at_ms;          // when the current wait ends
     uint32_t backoff_ms;
     uint32_t attempt;             // consecutive failures
-    // Refusals back off on their own: they come over connections that work,
-    // and each of those resets backoff_ms.
+    // Refusals back off on their own: a registration that then works resets
+    // backoff_ms, and may be followed by another refusal.
     uint32_t refused_ms;          // the next wait after one; 0 before the first
     uint32_t refused_at_ms;
     uint32_t login_url_at_ms;
@@ -96,6 +96,10 @@ void ts_client_init(ts_client *c, int already_registered, uint32_t seed);
 
 // Decides what to do at now_ms.
 ts_action ts_client_next(ts_client *c, uint32_t now_ms);
+
+// A netmap arrived: control works all the way, so the next failure starts
+// from the shortest wait. A connection alone does not show that.
+void ts_client_map_started(ts_client *c);
 
 // Reports how the action turned out. `login_url` is only read when the
 // result is TS_ERR_NEEDS_LOGIN.

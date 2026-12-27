@@ -52,6 +52,10 @@ static void reset_backoff(ts_client *c) {
     c->attempt = 0;
 }
 
+void ts_client_map_started(ts_client *c) {
+    if (c->state == TS_STATE_RUNNING) reset_backoff(c);
+}
+
 void ts_client_connection_lost(ts_client *c, uint32_t now_ms) {
     if (c->state == TS_STATE_STOPPED) return;
     c->connected = 0;
@@ -159,8 +163,9 @@ void ts_client_report(ts_client *c, ts_action_kind kind, ts_result result,
     case TS_ACT_CONNECT:
         if (result == TS_OK) {
             c->connected = 1;
+            // Not a reason to reset the backoff: what fails next, over a
+            // connection that works, would be retried every second for ever.
             c->connects++;
-            reset_backoff(c);
         } else {
             enter_backoff(c, now_ms, c->backoff_ms);
         }

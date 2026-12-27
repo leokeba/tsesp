@@ -97,11 +97,29 @@ static int ctl_pump(ts_node *n) {
 
 // --------------------------------------------------------------- requests
 
+// The status is needed before the body: it says whether that is a netmap.
+static void req_on_header(void *ctx, const char *name, size_t name_len,
+                          const char *value, size_t value_len) {
+    ts_node *n = (ts_node *)ctx;
+    if (name_len == 7 && memcmp(name, ":status", 7) == 0 && value_len == 3)
+        n->req_status = (value[0] - '0') * 100 + (value[1] - '0') * 10 + (value[2] - '0');
+}
+
+// A refusal's body is a line of text for people. It comes from the network
+// and goes to the log, so only printable characters are kept.
+static void keep_refusal(ts_node *n, const uint8_t *data, size_t len) {
+    size_t i, at = strlen(n->refusal);
+    for (i = 0; i < len && at + 1 < sizeof(n->refusal); i++)
+        if (data[i] >= 0x20 && data[i] < 0x7f) n->refusal[at++] = (char)data[i];
+    n->refusal[at] = '\0';
+}
+
 static int req_on_data(void *ctx, const uint8_t *data, size_t len) {
     ts_node *n = (ts_node *)ctx;
     if (n->ctl_act == CTL_ACT_MAP) {
         int rc;
         n->map_rx_ms = n->now;
+        if (n->req_status != 200) { keep_refusal(n, data, len); return 0; }
         if (n->map_failed) return 1;
         rc = ts_netmap_feed(&n->parser, data, len);
         if (rc < 0) { n->map_failed = 1; return 1; }
@@ -135,7 +153,7 @@ static int send_request(ts_node *n, const char *path, int len) {
     h2_stream_cbs cb;
     int id;
     if (len < 0) return -1;
-    cb.on_header = NULL;
+    cb.on_header = req_on_header;
     cb.on_data = req_on_data;
     cb.on_end = req_on_end;
     cb.ctx = n;
@@ -325,6 +343,7 @@ static int on_message(void *ctx, const ts_netmap_info *info) {
     filter_after_message(n, info);
     if (info->has_derp_map) node_derp_map(n, info);
     if (info->full_peers) node_peers_sweep(n);
+    ts_client_map_started(&n->client);
     if (!n->have_netmap) {
         n->have_netmap = 1;
         node_log(n, TS_NODE_LOG_INFO, "netmap received: %s", n->name[0] ? n->name : "(no name)");
@@ -367,7 +386,11 @@ static void turn_to_next_key(ts_node *n) {
 
 // Control does not accept our node key any more: register again.
 static void key_refused(ts_node *n) {
-    node_set_error(n, TS_NODE_ERR_KEY_EXPIRED, "node key expired or refused; registering again");
+    if (n->req_status >= 400)
+        node_set_error(n, TS_NODE_ERR_KEY_EXPIRED, "node key refused (http %d)%s%s; registering again",
+                       n->req_status, n->refusal[0] ? ": " : "", n->refusal);
+    else
+        node_set_error(n, TS_NODE_ERR_KEY_EXPIRED, "node key expired; registering again");
     n->was_registered = 1;
     n->use_next = 0;
     if (n->old_vouched) turn_to_next_key(n);
@@ -454,7 +477,8 @@ static void finish_map(ts_node *n) {
     if (n->map_failed) {
         node_set_error(n, TS_NODE_ERR_CONTROL, "netmap did not parse");
         res = TS_ERR_TRANSPORT;
-    } else if (n->req_status == 401 || n->req_status == 403) {
+    } else if (n->req_status == 401 || n->req_status == 403 || n->req_status == 404) {
+        // 404: the device was removed from the tailnet.
         key_refused(n);
         res = TS_ERR_AUTH;
     } else if (n->req_status == 429) {
@@ -466,7 +490,8 @@ static void finish_map(ts_node *n) {
     } else if (n->req_status == 200) {
         res = TS_OK;
     } else {
-        node_set_error(n, TS_NODE_ERR_CONTROL, "map refused (http %d)", n->req_status);
+        node_set_error(n, TS_NODE_ERR_CONTROL, "map refused (http %d)%s%s", n->req_status,
+                       n->refusal[0] ? ": " : "", n->refusal);
         res = TS_ERR_TRANSPORT;
     }
     ctl_drop(n);
@@ -490,6 +515,7 @@ static void start_request(ts_node *n) {
         ts_filter_new_session(&n->filter);
         ts_netmap_set_local_v4(&n->parser, n->lan_v4, n->lan_prefix);
         n->map_failed = 0;
+        n->refusal[0] = '\0';
         n->self_seen = 0;
         n->ctl_time = 0;
         n->map_rx_ms = n->now;

@@ -155,6 +155,8 @@ static struct {
     int      stun_answers;
     int      register_calls, map_calls, update_calls, logout_calls;
     int      approve;           // interactive logins succeed on the next poll
+    int      map_broken;        // answer every map request with a 500
+    int      map_refusals;
     int      expired_403;       // refuse an expired key's map, or say Expired in it
     int      renews_old;        // says yes to an expired key, and changes nothing
     int      url_for_old;       // offers a login for the expired key itself
@@ -403,7 +405,7 @@ static void push_change(int who) {
 
 static void ctl_request(stream_t *s, h2s *r) {
     uint8_t key[32];
-    int ci;
+    int ci = -1;
 
     if (strcmp(r->path, "/machine/register") == 0) {
         char auth[128], follow[128], expiry[40];
@@ -480,8 +482,13 @@ static void ctl_request(stream_t *s, h2s *r) {
         int changed = 0;
 
         if (key_from_body(r, "NodeKey", "nodekey:", key) != 0 || (ci = find_cnode(key)) < 0 ||
-            !W.nodes[ci].registered || (W.expired_403 && key_expired(&W.nodes[ci]))) {
-            ctl_headers(s, r->id, 403, 1);
+            !W.nodes[ci].registered || W.map_broken || (W.expired_403 && key_expired(&W.nodes[ci]))) {
+            // Control says why, in plain text.
+            int gone = ci < 0 || !W.nodes[ci].registered;
+            const char *why = W.map_broken ? "try again" : gone ? "node not found" : "node key expired";
+            W.map_refusals++;
+            ctl_headers(s, r->id, W.map_broken ? 500 : gone ? 404 : 403, 0);
+            ctl_data(s, r->id, why, strlen(why), 1);
             r->done = 1;
             return;
         }
@@ -1464,6 +1471,31 @@ static void key_expiry_tests(void) {
     W.nodes[0].expired = 0;
     ok(run_until(all_running, 1500000), "back without a login");
     ok(memcmp(W.nodes[0].node_key, old_key, 32) == 0, "under the old key");
+
+    printf("the device was removed from the tailnet, with an auth key\n");
+    expiry_world(AUTH_KEY);
+    W.nodes[0].registered = 0;
+    drop_control(0);
+    run_ms(60000);
+    ok(status_of(0).state == TS_NODE_RUNNING && W.nodes[0].registered, "it registers again");
+
+    printf("the device was removed from the tailnet, without an auth key\n");
+    expiry_world(NULL);
+    W.nodes[0].registered = 0;
+    drop_control(0);
+    ok(run_until(alice_needs_login, 60000) && W.hosts[0].url_shown, "it asks for a login");
+
+    printf("control answers every map with an error\n");
+    expiry_world(NULL);
+    W.map_broken = 1;
+    W.map_refusals = 0;
+    drop_control(0);
+    run_ms(3600000);
+    printf("  (%d requests in an hour)\n", W.map_refusals);
+    ok(W.map_refusals >= 5 && W.map_refusals < 200, "retried once every half minute at most, in the long run");
+    ok(strstr(status_of(0).last_error_msg, "http 500") != NULL, "saying what control answered");
+    W.map_broken = 0;
+    ok(run_until(all_running, 1500000), "and running again once it answers");
 
     printf("control says yes to the old key and goes on refusing it\n");
     expiry_world(AUTH_KEY);
