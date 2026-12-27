@@ -139,11 +139,15 @@ static void relay_free(ts_node *n, node_relay *r) {
     r->host[0] = '\0';
 }
 
+static void relay_server(node_relay *r, const ts_derp_region *reg) {
+    snprintf(r->host, sizeof(r->host), "%s", reg->host);
+    r->port = reg->derp_port ? reg->derp_port : 443;
+}
+
 static void relay_assign(ts_node *n, node_relay *r, const ts_derp_region *reg) {
     relay_free(n, r);
     r->region = reg->region_id;
-    snprintf(r->host, sizeof(r->host), "%s", reg->host);
-    r->port = reg->derp_port ? reg->derp_port : 443;
+    relay_server(r, reg);
     r->retry_at_ms = n->now;
     r->backoff_ms = RELAY_BACKOFF_MIN_MS;
     r->last_used_ms = n->now;
@@ -219,8 +223,12 @@ static void relay_tick(ts_node *n, node_relay *r) {
     if (r->state == RELAY_IDLE) {
         derp_opts opts;
         uint8_t nonce[DERP_NONCE_LEN];
+        const ts_derp_region *reg;
         int h;
         if ((int32_t)(n->now - r->retry_at_ms) < 0) { node_want(n, r->retry_at_ms); return; }
+        // The map may name another server for the region by now.
+        reg = region_by_id(n, r->region);
+        if (reg && reg->host[0]) relay_server(r, reg);
         h = n->cfg.cb.stream_open(n->cfg.cb.ctx, TS_NODE_STREAM_RELAY, r->host, r->port);
         if (h < 0) { relay_failed(n, r, "no stream", h); return; }
         r->handle = h;

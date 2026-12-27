@@ -164,6 +164,7 @@ static struct {
     int      url_for_old;       // offers a login for the expired key itself
     int      auth_used;         // AUTH_KEY was good for one device only
     int64_t  clock_off;         // error of the devices' clocks
+    int      derp_moved;        // region 7's server has another name now
     uint8_t  ctl_priv[32], ctl_pub[32];
     uint8_t  derp_priv[32], derp_pub[32];
 } W;
@@ -327,6 +328,8 @@ static int key_from_body(const h2s *r, const char *field, const char *prefix, ui
     return ts2021_parse_hex32(key, v + strlen(prefix));
 }
 
+static const char *derp_host(void) { return W.derp_moved ? "derp7b.test" : "derp7.test"; }
+
 static size_t peer_json(char *o, size_t cap, const cnode *c) {
     char nk[65], dk[65], eps[200];
     size_t e = 0;
@@ -366,11 +369,11 @@ static void full_map(char *o, size_t cap, int self) {
         "\"Addresses\":[\"100.64.0.%d/32\"],\"AllowedIPs\":[\"100.64.0.%d/32\",\"192.168.77.0/24\"],"
         "\"KeyExpiry\":\"%s\"},\"ControlTime\":\"%s\","
         "\"DERPMap\":{\"Regions\":{\"7\":{\"RegionID\":7,\"RegionCode\":\"tst\",\"Nodes\":["
-        "{\"Name\":\"7a\",\"RegionID\":7,\"HostName\":\"derp7.test\",\"IPv4\":\"198.51.100.1\"}]},"
+        "{\"Name\":\"7a\",\"RegionID\":7,\"HostName\":\"%s\",\"IPv4\":\"198.51.100.1\"}]},"
         "\"9\":{\"RegionID\":9,\"RegionCode\":\"far\",\"Avoid\":true,\"Nodes\":["
         "{\"Name\":\"9a\",\"RegionID\":9,\"HostName\":\"derp9.test\"}]}}},"
         "\"Domain\":\"tail-test.ts.net\",\"PacketFilter\":[%s],\"Peers\":[",
-        me->id, me->host, me->id, me->id, exp, now, kAllowAll);
+        me->id, me->host, me->id, me->id, exp, now, derp_host(), kAllowAll);
     for (i = 0; i < 8; i++) {
         const cnode *c = &W.nodes[i];
         if (expired || !c->used || i == self || !c->registered || !c->has_disco) continue;
@@ -773,7 +776,7 @@ static int cb_stream_open(void *ctx, ts_node_stream_kind kind, const char *host,
     host_t *h = (host_t *)ctx;
     int i;
     (void)port;
-    if (kind == TS_NODE_STREAM_RELAY && strcmp(host, "derp7.test") != 0) return -1;
+    if (kind == TS_NODE_STREAM_RELAY && strcmp(host, derp_host()) != 0) return -1;
     for (i = 0; i < MAX_STREAMS; i++) {
         stream_t *s = &W.streams[i];
         if (s->used) continue;
@@ -1566,6 +1569,16 @@ static void long_run_tests(void) {
     run_ms(300000);
     ok(resend_until(0, 1, "anyone there", 20000) >= 0,
        "bob, who had nothing to say, notices and can be reached again");
+
+    printf("the home relay's server is replaced\n");
+    W.derp_moved = 1;
+    push(-1, "{\"DERPMap\":{\"Regions\":{\"7\":{\"RegionID\":7,\"RegionCode\":\"tst\",\"Nodes\":["
+         "{\"Name\":\"7b\",\"RegionID\":7,\"HostName\":\"derp7b.test\",\"IPv4\":\"198.51.100.1\"}]}}}}");
+    run_ms(1000);
+    for (i = 0; i < MAX_STREAMS; i++)
+        if (W.streams[i].used && W.streams[i].relay) W.streams[i].server_closed = 1;
+    run_ms(1000);
+    ok(run_until(all_relayed, 150000), "both move to the new one");
 }
 
 int main(void) {
