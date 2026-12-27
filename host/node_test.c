@@ -1548,9 +1548,17 @@ static void key_expiry_tests(void) {
 
 // ------------------------------------------------------------------ tests
 
+static int has_session(int from, int to) {
+    ts_node_peer_info pi;
+    int k;
+    for (k = 0; ts_node_peer_at(W.hosts[from].n, k, &pi) == 0; k++)
+        if (memcmp(pi.addr.b + 12, W.hosts[to].addr, 4) == 0) return pi.has_session;
+    return 0;
+}
+
 // What a device left alone for weeks has to get over by itself.
 static void long_run_tests(void) {
-    int i, j;
+    int i, j, rc;
     uint32_t reconnects;
 
     printf("a relay connection that dies without a word\n");
@@ -1608,6 +1616,24 @@ static void long_run_tests(void) {
         ok(status_of(0).state == TS_NODE_RUNNING && status_of(0).peers_known == 0,
            "is gone with the next whole map");
     }
+
+    printf("the session idle for a month goes first\n");
+    world_reset();
+    {
+        ts_node_limits l = default_limits();
+        l.max_sessions = 2;
+        add_host(AUTH_KEY, l);
+        for (i = 1; i < 4; i++) add_host(AUTH_KEY, default_limits());
+    }
+    ok(run_until(all_running, 20000), "four nodes, alice with room for two sessions");
+    run_ms(3000);
+    ok(send_and_wait(0, 1, "to bob", &rc), "alice talks to bob");
+    for (i = 0; i < 30; i++) { W.now += 86400000u; run_ms(100); }
+    ok(run_until(all_running, 60000) && resend_until(0, 2, "to carol", 20000) >= 0,
+       "a month later to carol");
+    ok(resend_until(0, 3, "to dave", 20000) >= 0, "and to dave");
+    ok(has_session(0, 2) && has_session(0, 3) && !has_session(0, 1),
+       "which costs bob his session, not carol");
 }
 
 int main(void) {

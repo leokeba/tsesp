@@ -504,8 +504,9 @@ static int session_for(ts_node *n, int pi, int create) {
         if (n->sessions[i].peer < 0) { si = i; break; }
     if (si < 0) {
         for (i = 0; i < n->lim.max_sessions; i++)
-            if (si < 0 || (int32_t)(n->sessions[i].last_used_ms -
-                                    n->sessions[si].last_used_ms) < 0)
+            // By age: the times themselves can be too far apart to compare.
+            if (si < 0 || (uint32_t)(n->now - n->sessions[i].last_used_ms) >
+                          (uint32_t)(n->now - n->sessions[si].last_used_ms))
                 si = i;
         node_log(n, TS_NODE_LOG_DEBUG, "reclaiming the session of peer %llu",
                  (unsigned long long)n->peers[n->sessions[si].peer].id);
