@@ -513,6 +513,7 @@ static void start_request(ts_node *n) {
         ts_netmap_parser_on_patch(&n->parser, on_patch);
         ts_netmap_parser_on_filter(&n->parser, on_filter);
         ts_filter_new_session(&n->filter);
+        node_peers_new_session(n);
         ts_netmap_set_local_v4(&n->parser, n->lan_v4, n->lan_prefix);
         n->map_failed = 0;
         n->refusal[0] = '\0';

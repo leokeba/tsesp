@@ -1037,6 +1037,14 @@ void node_peer_removed(ts_node *n, uint64_t id) {
     if (pi >= 0) peer_free(n, pi);
 }
 
+// A map session begins with the whole map. What an earlier one said before it
+// was cut short must not keep a peer that has been removed since.
+void node_peers_new_session(ts_node *n) {
+    int i;
+    for (i = 0; i < n->lim.max_peers; i++) n->peers[i].seen = 0;
+    n->full_dropped = 0;
+}
+
 void node_peers_sweep(ts_node *n) {
     int i;
     for (i = 0; i < n->lim.max_peers; i++) {

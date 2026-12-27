@@ -1550,7 +1550,7 @@ static void key_expiry_tests(void) {
 
 // What a device left alone for weeks has to get over by itself.
 static void long_run_tests(void) {
-    int i;
+    int i, j;
     uint32_t reconnects;
 
     printf("a relay connection that dies without a word\n");
@@ -1579,6 +1579,35 @@ static void long_run_tests(void) {
         if (W.streams[i].used && W.streams[i].relay) W.streams[i].server_closed = 1;
     run_ms(1000);
     ok(run_until(all_relayed, 150000), "both move to the new one");
+
+    printf("a peer removed while the map was cut short\n");
+    {
+        char msg[1024];
+        uint8_t hdr[4] = {0, 4, 0, 0};              // more than what follows
+        size_t at = (size_t)snprintf(msg, sizeof(msg), "{\"Peers\":[");
+        at += peer_json(msg + at, sizeof(msg) - at, &W.nodes[1]);
+        snprintf(msg + at, sizeof(msg) - at, ",");
+        for (i = 0; i < MAX_STREAMS; i++) {
+            stream_t *s = &W.streams[i];
+            if (!s->used || s->relay || s->host != 0) continue;
+            for (j = 0; j < 4; j++)
+                if (s->st[j].id && s->st[j].map_node == 0 && !s->st[j].done) {
+                    ctl_data(s, s->st[j].id, hdr, 4, 0);
+                    ctl_data(s, s->st[j].id, msg, strlen(msg), 0);
+                    ctl_flush(s);
+                }
+        }
+        run_ms(200);
+        drop_control(0);
+        ts_node_stop(W.hosts[1].n);
+        free(W.hosts[1].mem);
+        W.hosts[1].mem = NULL;
+        W.hosts[1].n = NULL;
+        W.nodes[1].used = 0;
+        run_ms(20000);
+        ok(status_of(0).state == TS_NODE_RUNNING && status_of(0).peers_known == 0,
+           "is gone with the next whole map");
+    }
 }
 
 int main(void) {
