@@ -124,6 +124,19 @@ int main(void) {
               "V Peers[].Endpoints[] = [1.2.3.4:41641] str\n");
     check_doc("top-level array", "[{\"a\":1},{\"a\":2}]", "V [].a = [2] num\n");
 
+    // What an app's capability grant may hold: other people's JSON, nested
+    // under long names. Nothing we read is that deep, and the rest of the
+    // document must not be lost to it.
+#define LONG_KEY "a-key-of-forty-six-characters-in-somebodys-app"
+    check_doc("path too long to report",
+              "{\"x\":[{\"" LONG_KEY "\":{\"" LONG_KEY "\":{\"" LONG_KEY "\":{\"" LONG_KEY
+              "\":[{\"deep\":1},2],\"n\":3}}},\"y\":4}],\"after\":5}",
+              "V x[].y = [4] num\n");
+    check_doc("and what follows it",
+              "{\"x\":[{\"" LONG_KEY "\":{\"" LONG_KEY "\":{\"" LONG_KEY "\":{\"" LONG_KEY
+              "\":[{\"deep\":1},2],\"n\":3}}},\"y\":4}],\"after\":5}",
+              "V after = [5] num\n");
+
     printf("malformed documents\n");
     check_bad("trailing comma",  "{\"a\":1,}");
     check_bad("trailing comma array", "[1,]");

@@ -14,6 +14,7 @@
 #ifndef JSON_MAX_DEPTH
 #define JSON_MAX_DEPTH 24
 #endif
+// Whatever lies under a longer path is parsed but not reported.
 #ifndef JSON_MAX_PATH
 #define JSON_MAX_PATH 192
 #endif

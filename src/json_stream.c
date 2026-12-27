@@ -20,11 +20,17 @@ static void fail(json_stream *js) { js->error = -1; js->state = ST_DONE; }
 
 // ---------------------------------------------------------------- path
 
+// A path too long for the buffer keeps its true length but not its text, and
+// what is under it is not reported: it is parsed all the same, so one odd
+// corner does not cost the caller the whole document.
+static int path_fits(const json_stream *js) { return js->path_len < JSON_MAX_PATH; }
+
 static void path_append(json_stream *js, const char *s, size_t n) {
-    if (js->path_len + n >= JSON_MAX_PATH) { fail(js); return; }
-    memcpy(js->path + js->path_len, s, n);
+    if (js->path_len + n < JSON_MAX_PATH) {
+        memcpy(js->path + js->path_len, s, n);
+        js->path[js->path_len + n] = '\0';
+    }
     js->path_len += (uint16_t)n;
-    js->path[js->path_len] = '\0';
 }
 
 // Rebuilds the trailing path component for the value about to be reported.
@@ -40,7 +46,7 @@ static void path_push_current(json_stream *js) {
 
 static void path_pop_to(json_stream *js, uint16_t len) {
     js->path_len = len;
-    js->path[len] = '\0';
+    if (path_fits(js)) js->path[len] = '\0';
 }
 
 // ---------------------------------------------------------------- values
@@ -74,8 +80,7 @@ static void str_push(json_stream *js, char c) {
 static void emit_value(json_stream *js, json_type type) {
     uint16_t saved = js->path_len;
     path_push_current(js);
-    if (js->error) return;
-    if (js->cb.on_value) {
+    if (js->cb.on_value && path_fits(js)) {
         js->key[js->key_len] = '\0';
         js->cb.on_value(js->cb.ctx, js->path, js->value, js->value_len,
                         type, js->value_truncated);
@@ -91,14 +96,13 @@ static void open_container(json_stream *js, int is_array) {
     if (js->depth >= JSON_MAX_DEPTH) { fail(js); return; }
     saved = js->path_len;
     path_push_current(js);
-    if (js->error) return;
 
     js->path_len_at[js->depth] = saved;
     js->is_array[js->depth] = (uint8_t)is_array;
     js->index[js->depth] = 0;
     js->depth++;
 
-    if (js->cb.on_enter) js->cb.on_enter(js->cb.ctx, js->path, is_array);
+    if (js->cb.on_enter && path_fits(js)) js->cb.on_enter(js->cb.ctx, js->path, is_array);
     js->state = is_array ? ST_VALUE_OR_END : ST_KEY_OR_END;
     key_reset(js);
 }
@@ -112,7 +116,7 @@ static void close_container(json_stream *js) {
     is_array = js->is_array[js->depth];
     restore = js->path_len_at[js->depth];
 
-    if (js->cb.on_leave) js->cb.on_leave(js->cb.ctx, js->path, is_array);
+    if (js->cb.on_leave && path_fits(js)) js->cb.on_leave(js->cb.ctx, js->path, is_array);
     path_pop_to(js, restore);
 
     if (js->depth && js->is_array[js->depth - 1]) js->index[js->depth - 1]++;
