@@ -106,6 +106,8 @@ typedef struct {
     // relay
     uint8_t  client_pub[32];
     int      client_known;
+    int      half_open;       // the path died without a word: both ways lost
+    uint32_t kept_at;         // its last keepalive
 } stream_t;
 
 typedef struct {
@@ -748,11 +750,12 @@ static void derp_step(stream_t *s) {
             memset(nonce, 7, sizeof(nonce));
             nacl_secretbox(sealed, (const uint8_t *)"{}", 2, nonce, shared);
             derp_frame(s, 0x03, nonce, 24, sealed, sizeof(sealed));
+            s->kept_at = W.now;
         } else if (f[0] == 0x04 && flen > 32) {
             int i;
             for (i = 0; i < MAX_STREAMS; i++) {
                 stream_t *t = &W.streams[i];
-                if (t->used && t->relay && t->client_known && !t->client_closed &&
+                if (t->used && t->relay && t->client_known && !t->client_closed && !t->half_open &&
                     !t->server_closed && memcmp(t->client_pub, f + 5, 32) == 0) {
                     derp_frame(t, 0x05, s->client_pub, 32, f + 5 + 32, flen - 32);
                     relayed++;
@@ -1023,6 +1026,11 @@ static void step(void) {
     for (i = 0; i < MAX_STREAMS; i++) {
         stream_t *s = &W.streams[i];
         if (!s->used || s->client_closed || s->server_closed) continue;
+        if (s->half_open) { s->to_server.pos = s->to_server.len; continue; }
+        if (s->client_known && (uint32_t)(W.now - s->kept_at) >= 60000) {
+            s->kept_at = W.now;
+            derp_frame(s, 0x06, NULL, 0, NULL, 0);
+        }
         if (pipe_avail(&s->to_server) == 0) continue;
         if (s->relay) derp_step(s); else ctl_step(s);
     }
@@ -1537,6 +1545,29 @@ static void key_expiry_tests(void) {
 
 // ------------------------------------------------------------------ tests
 
+// What a device left alone for weeks has to get over by itself.
+static void long_run_tests(void) {
+    int i;
+    uint32_t reconnects;
+
+    printf("a relay connection that dies without a word\n");
+    world_reset();
+    add_host(AUTH_KEY, default_limits());
+    add_host(AUTH_KEY, default_limits());
+    ok(run_until(all_running, 20000) && run_until(all_relayed, 10000), "two nodes on the relay");
+    W.block_direct = 1;
+    reconnects = status_of(1).relay_reconnects;
+    run_ms(600000);
+    ok(status_of(1).relay_reconnects == reconnects,
+       "an idle relay that sends its keepalives is left alone");
+    for (i = 0; i < MAX_STREAMS; i++)
+        if (W.streams[i].used && W.streams[i].relay && W.streams[i].host == 1)
+            W.streams[i].half_open = 1;
+    run_ms(300000);
+    ok(resend_until(0, 1, "anyone there", 20000) >= 0,
+       "bob, who had nothing to say, notices and can be reached again");
+}
+
 int main(void) {
     int i, rc;
 
@@ -1902,6 +1933,7 @@ int main(void) {
 
     subnet_tests();
     key_expiry_tests();
+    long_run_tests();
 
     for (i = 0; i < MAX_HOSTS; i++) free(W.hosts[i].mem);
     printf("\n%s\n", fails ? "NODE TESTS FAILED" : "all node tests passed");

@@ -15,6 +15,9 @@
 #define RELAY_CONNECT_MS      30000u
 // A relay opened to reach one peer's region is closed when idle this long.
 #define RELAY_IDLE_MS         60000u
+// A relay sends a keepalive at least every two minutes. One that has said
+// nothing for longer is gone, though TCP, with nothing to send, can't tell.
+#define RELAY_SILENCE_MS     180000u
 #define STUN_TIMEOUT_MS        3000u
 #define STUN_TRIES                6
 #define STUN_REFRESH_MS      300000u
@@ -94,7 +97,9 @@ static int cb_unknown_peer(void *ctx, const uint8_t remote_static[32]);
 
 static int relay_read(void *ctx, uint8_t *buf, size_t len) {
     node_relay *r = (node_relay *)ctx;
-    return r->node->cfg.cb.stream_read(r->node->cfg.cb.ctx, r->handle, buf, len);
+    int got = r->node->cfg.cb.stream_read(r->node->cfg.cb.ctx, r->handle, buf, len);
+    if (got > 0) r->rx_ms = r->node->now;
+    return got;
 }
 
 static int relay_write(void *ctx, const uint8_t *buf, size_t len) {
@@ -252,6 +257,10 @@ static void relay_tick(ts_node *n, node_relay *r) {
             relay_failed(n, r, "timed out", 0);
             return;
         }
+    }
+    if (r->state == RELAY_UP && (uint32_t)(n->now - r->rx_ms) > RELAY_SILENCE_MS) {
+        relay_failed(n, r, "went silent", 0);
+        return;
     }
     if (r->region != n->home_region && r->state == RELAY_UP &&
         (uint32_t)(n->now - r->last_used_ms) > RELAY_IDLE_MS) {

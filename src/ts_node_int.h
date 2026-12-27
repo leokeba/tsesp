@@ -86,6 +86,7 @@ typedef struct node_relay {
     uint32_t retry_at_ms;
     uint32_t backoff_ms;
     uint32_t last_used_ms;
+    uint32_t rx_ms;                // last bytes from it, for the watchdog
     char     host[TS_DERP_HOST_STR];
     uint16_t port;
     ts_io    io;
