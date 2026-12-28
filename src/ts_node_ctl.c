@@ -178,13 +178,22 @@ static int home_relay_up(const ts_node *n) {
     return 0;
 }
 
+// The tags to name to control. Once registered, those it registered with,
+// whatever the configuration says now: control expires the node key of a
+// device that asks for others, at once, and one it may not have then stays
+// out of the tailnet. New ones wait for a logout.
+static const char *node_tags(const ts_node *n) {
+    if (n->registered) return n->joined_tags[0] ? n->joined_tags : NULL;
+    return n->cfg.tags;
+}
+
 static void fill_map_req(ts_node *n, ts_map_req *req) {
     int i;
     memset(req, 0, sizeof(*req));
     req->node_pub = n->node_pub;
     req->disco_pub = n->disco_pub;
     req->hostname = n->hostname;
-    req->tags = n->cfg.tags;
+    req->tags = node_tags(n);
     req->working_udp = 1;
     req->preferred_derp = home_relay_up(n);
     for (i = 0; i < n->neps && i < TS_MAX_SELF_ENDPOINTS; i++)
@@ -345,6 +354,8 @@ static int on_message(void *ctx, const ts_netmap_info *info) {
     if (info->has_derp_map) node_derp_map(n, info);
     if (info->full_peers) node_peers_sweep(n);
     ts_client_map_started(&n->client);
+    if (n->last_error == TS_NODE_ERR_CONTROL || n->last_error == TS_NODE_ERR_RATE_LIMITED)
+        n->last_error = TS_NODE_ERR_NONE;
     if (!n->have_netmap) {
         n->have_netmap = 1;
         node_log(n, TS_NODE_LOG_INFO, "netmap received: %s", n->name[0] ? n->name : "(no name)");
@@ -439,12 +450,14 @@ static void finish_register(ts_node *n) {
         // goes without it, which ends in an interactive login.
         if (n->cfg.auth_key && !n->auth_key_refused) n->auth_key_refused = 1;
         node_set_error(n, n->was_registered ? TS_NODE_ERR_KEY_EXPIRED : TS_NODE_ERR_AUTH,
-                       "registration refused (http %d)%s%.60s", n->req_status,
+                       "registration refused (http %d)%s%.120s", n->req_status,
                        r->error[0] ? ": " : "", r->error);
         res = TS_ERR_AUTH;
     }
 
     if (res == TS_OK) {
+        if (!n->registered)
+            snprintf(n->joined_tags, sizeof(n->joined_tags), "%s", n->cfg.tags ? n->cfg.tags : "");
         n->registered = 1;
         if (n->use_next) {
             node_take_next_key(n);
@@ -542,7 +555,7 @@ static void start_request(ts_node *n) {
         }
         req.hostname = n->hostname;
         req.ephemeral = n->cfg.ephemeral;
-        req.tags = n->cfg.tags;
+        req.tags = node_tags(n);
         if (n->ctl_act == CTL_ACT_LOGOUT) {
             req.logout = 1;
         } else {

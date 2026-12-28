@@ -159,6 +159,7 @@ struct ts_node {
     uint8_t disco_priv[32], disco_pub[32];
     int     have_keys;
     int     registered;
+    char    joined_tags[TS_TAGS_MAX]; // asked for when it registered; "" for none
     uint16_t saved_region;         // the relay region that last delivered
 
     // Lifecycle.

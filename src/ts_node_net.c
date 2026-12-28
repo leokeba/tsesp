@@ -254,6 +254,7 @@ static void relay_tick(ts_node *n, node_relay *r) {
     if (r->state == RELAY_CONNECTING) {
         if (derp_ready(&r->conn)) {
             r->state = RELAY_UP;
+            if (n->last_error == TS_NODE_ERR_RELAY) n->last_error = TS_NODE_ERR_NONE;
             r->backoff_ms = RELAY_BACKOFF_MIN_MS;
             r->last_used_ms = n->now;
             node_log(n, TS_NODE_LOG_INFO, "relay %u (%s) connected", r->region, r->host);

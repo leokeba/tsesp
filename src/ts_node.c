@@ -101,6 +101,8 @@ static void copy_str(char *dst, size_t cap, const char *src) {
 // The blob: "tsn1", a flags byte, the remembered relay region, then the
 // machine and node private keys. The disco key is made fresh at each start,
 // as Tailscale's own clients do. Never the auth key.
+// A device that registered asking for tags has them behind the keys, without
+// a terminator; without tags the blob is the one older engines read.
 
 #define BLOB_LEN (4 + 1 + 2 + 32 + 32)
 #define BLOB_REGISTERED 1
@@ -123,10 +125,12 @@ int ts_node_state_import(uint8_t *out, size_t cap, const uint8_t machine_priv[32
 }
 
 int node_save_state(ts_node *n) {
-    uint8_t b[BLOB_LEN];
+    uint8_t b[BLOB_LEN + TS_TAGS_MAX];
+    size_t tags = n->registered ? strlen(n->joined_tags) : 0;
     int rc;
     blob_write(b, n->machine_priv, n->node_priv, n->registered, n->saved_region);
-    rc = n->cfg.cb.state_save ? n->cfg.cb.state_save(n->cfg.cb.ctx, b, sizeof(b)) : -1;
+    memcpy(b + BLOB_LEN, n->joined_tags, tags);
+    rc = n->cfg.cb.state_save ? n->cfg.cb.state_save(n->cfg.cb.ctx, b, BLOB_LEN + tags) : -1;
     memset(b, 0, sizeof(b));
     if (rc != 0) {
         node_set_error(n, TS_NODE_ERR_STATE_SAVE, "state could not be saved (%d)", rc);
@@ -134,6 +138,8 @@ int node_save_state(ts_node *n) {
     }
     return 0;
 }
+
+static int tags_ok(const char *t);
 
 static void new_key(ts_node *n, uint8_t priv[32]) {
     n->cfg.cb.random(n->cfg.cb.ctx, priv, 32);
@@ -144,7 +150,12 @@ static void load_state(ts_node *n) {
     uint8_t b[TS_NODE_STATE_MAX];
     int len = n->cfg.cb.state_load ? n->cfg.cb.state_load(n->cfg.cb.ctx, b, sizeof(b)) : 0;
 
-    if (len == BLOB_LEN && memcmp(b, "tsn1", 4) == 0) {
+    n->joined_tags[0] = '\0';
+    if (len >= BLOB_LEN && len < BLOB_LEN + TS_TAGS_MAX && memcmp(b, "tsn1", 4) == 0) {
+        size_t tags = (size_t)len - BLOB_LEN;
+        memcpy(n->joined_tags, b + BLOB_LEN, tags);
+        n->joined_tags[tags] = '\0';
+        if (!tags_ok(n->joined_tags)) n->joined_tags[0] = '\0';
         n->registered = (b[4] & BLOB_REGISTERED) != 0;
         n->saved_region = (uint16_t)(b[5] | (b[6] << 8));
         memcpy(n->machine_priv, b + 7, 32);
@@ -441,6 +452,7 @@ void node_finish_logout(ts_node *n) {
     node_drop_next_key(n);
     n->have_keys = 0;
     n->registered = 0;
+    n->joined_tags[0] = '\0';
     n->logout_wanted = 0;
     n->logged_out = 1;
     n->started = 0;

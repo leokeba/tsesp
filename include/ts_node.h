@@ -134,14 +134,15 @@ typedef enum {
 
 typedef enum {
     TS_NODE_ERR_NONE = 0,
-    TS_NODE_ERR_CONTROL,       // control plane unreachable or broke the session
+    TS_NODE_ERR_CONTROL,       // control plane unreachable or broke the session;
+                               // cleared by the next map, as RATE_LIMITED is
     TS_NODE_ERR_AUTH,          // auth key or login refused
     TS_NODE_ERR_RATE_LIMITED,  // 429; backing off for minutes
     TS_NODE_ERR_KEY_EXPIRED,   // cleared once a new key is registered
     TS_NODE_ERR_CLOCK,         // unix_time() says the clock is not set; no
                                // WireGuard handshake is possible without it
     TS_NODE_ERR_STATE_SAVE,    // state_save failed; keys are not persisted
-    TS_NODE_ERR_RELAY,         // relay unreachable
+    TS_NODE_ERR_RELAY,         // relay unreachable; cleared once one is up
     TS_NODE_ERR_TABLE_FULL,    // more peers than max_peers; some dropped
     TS_NODE_ERR_FILTER_FULL    // packet filter larger than its limit; inbound
                                // connections are refused (fail closed)
@@ -262,8 +263,9 @@ typedef struct {
     // characters; NULL for none. The tailnet's policy must let the key, or
     // whoever logs in, own them (tagOwners), else control refuses the
     // registration. They make an interactive login as good as a tagged key:
-    // the node key doesn't expire. A node already registered keeps the tags
-    // it has until it logs out.
+    // the node key doesn't expire. A node already registered keeps asking for
+    // the ones it registered with, whatever this says, until it logs out:
+    // control expires the key of a node that asks for others.
     const char *tags;
 
     // NULL / 0 / NULL select Tailscale's: controlplane.tailscale.com:80 and

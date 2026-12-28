@@ -1522,6 +1522,7 @@ static void key_expiry_tests(void) {
     ok(strstr(status_of(0).last_error_msg, "http 500") != NULL, "saying what control answered");
     W.map_broken = 0;
     ok(run_until(all_running, 1500000), "and running again once it answers");
+    ok(status_of(0).last_error == TS_NODE_ERR_NONE, "with nothing left to say");
 
     printf("control says yes to the old key and goes on refusing it\n");
     expiry_world(AUTH_KEY);
@@ -1592,6 +1593,8 @@ static void long_run_tests(void) {
     run_ms(300000);
     ok(resend_until(0, 1, "anyone there", 20000) >= 0,
        "bob, who had nothing to say, notices and can be reached again");
+    ok(status_of(1).relay_reconnects > reconnects && status_of(1).last_error == TS_NODE_ERR_NONE,
+       "and the lost relay is no error any more");
 
     printf("the home relay's server is replaced\n");
     W.derp_moved = 1;
@@ -1986,6 +1989,29 @@ int main(void) {
     W.approve = 1;
     ok(run_until(all_running, 60000), "logged in");
     ok(strstr(W.map_body, "\"RequestTags\":[\"tag:sensor\",\"tag:home-2\"]") != NULL, "and the map request keeps them");
+    {
+        // Other tags on a node already registered: control would expire its
+        // key at once, so they wait for a logout, a restart included.
+        int regs = W.register_calls, k;
+        for (k = 0; k < 2; k++) {
+            W.tags = k ? NULL : "tag:other";
+            W.map_body[0] = '\0';
+            host_boot(0, NULL, default_limits());
+            ok(run_until(all_running, 20000) && W.register_calls == regs, "other tags: still registered");
+            ok(strstr(W.map_body, "\"RequestTags\":[\"tag:sensor\",\"tag:home-2\"]") != NULL, "asking for the first ones");
+        }
+        W.tags = "tag:other";
+        host_boot(0, NULL, default_limits());
+        ok(run_until(all_running, 20000) && ts_node_logout(W.hosts[0].n, W.now) == 0, "logged out");
+        W.hosts[0].wake = 1;
+        ok(run_until(alice_logged_out, 30000), "out");
+        W.approve = 0;
+        W.reg_body[0] = '\0';
+        ts_node_start(W.hosts[0].n, W.now);
+        W.hosts[0].wake = 1;
+        ok(run_until(alice_needs_login, 20000), "joining again");
+        ok(strstr(W.reg_body, "\"RequestTags\":[\"tag:other\"]") != NULL, "with the new ones");
+    }
     {
         static const char *const bad[] = {"sensor", "tag:", "tag:1a", "tag:a,", "tag:a,,tag:b", "tag:a b", "tag:a\""};
         static uint8_t mem[256 * 1024];
