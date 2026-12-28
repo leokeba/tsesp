@@ -140,7 +140,8 @@ typedef enum {
     TS_NODE_ERR_RATE_LIMITED,  // 429; backing off for minutes
     TS_NODE_ERR_KEY_EXPIRED,   // cleared once a new key is registered
     TS_NODE_ERR_CLOCK,         // unix_time() says the clock is not set; no
-                               // WireGuard handshake is possible without it
+                               // WireGuard handshake is possible without it;
+                               // cleared once it is
     TS_NODE_ERR_STATE_SAVE,    // state_save failed; keys are not persisted
     TS_NODE_ERR_RELAY,         // relay unreachable; cleared once one is up
     TS_NODE_ERR_TABLE_FULL,    // more peers than max_peers; some dropped

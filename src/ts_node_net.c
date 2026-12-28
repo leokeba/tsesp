@@ -713,6 +713,7 @@ static void handshake_tick(ts_node *n) {
     int k, max = n->lim.max_sessions;
     uint8_t init[WG_INITIATION_SIZE];
 
+    if (n->last_error == TS_NODE_ERR_CLOCK && node_unix_time(n) > 0) n->last_error = TS_NODE_ERR_NONE;
     for (k = 0; k < max; k++) {
         int si = (n->hs_cursor + k) % max;
         node_session *s = &n->sessions[si];

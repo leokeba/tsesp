@@ -1552,6 +1552,22 @@ static void key_expiry_tests(void) {
     ok(W.register_calls == 0 && status_of(0).state == TS_NODE_RUNNING,
        "does not think its key has expired: control's clock decides");
 
+    printf("a device whose clock isn't set yet\n");
+    world_reset();
+    W.clock_off = -control_time();
+    add_host(AUTH_KEY, default_limits());
+    W.clock_off -= 86400;
+    add_host(AUTH_KEY, default_limits());
+    ok(run_until(all_running, 20000), "joins");
+    {
+        int rc;
+        send_and_wait(0, 1, "too early", &rc);
+        ok(status_of(0).last_error == TS_NODE_ERR_CLOCK, "says so when it has something to send");
+        W.clock_off = 0;
+        run_ms(1000);
+        ok(status_of(0).last_error == TS_NODE_ERR_NONE, "and no more once the clock is set");
+    }
+
     printf("logout while waiting for the login\n");
     expiry_world(NULL);
     expire_alice();
