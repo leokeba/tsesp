@@ -258,6 +258,13 @@ typedef struct {
     // interactive login if not.
     const char *auth_key;
     int         ephemeral;
+    // Tags to ask for when registering, "tag:sensor,tag:home", at most 95
+    // characters; NULL for none. The tailnet's policy must let the key, or
+    // whoever logs in, own them (tagOwners), else control refuses the
+    // registration. They make an interactive login as good as a tagged key:
+    // the node key doesn't expire. A node already registered keeps the tags
+    // it has until it logs out.
+    const char *tags;
 
     // NULL / 0 / NULL select Tailscale's: controlplane.tailscale.com:80 and
     // its pinned key.
@@ -382,7 +389,7 @@ typedef enum {
 typedef struct {
     ts_node_state state;
     ts_node_error last_error;
-    char          last_error_msg[96];
+    char          last_error_msg[160];
 
     ts_node_ip    addr;
     int           has_addr;

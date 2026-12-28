@@ -184,6 +184,7 @@ static void fill_map_req(ts_node *n, ts_map_req *req) {
     req->node_pub = n->node_pub;
     req->disco_pub = n->disco_pub;
     req->hostname = n->hostname;
+    req->tags = n->cfg.tags;
     req->working_udp = 1;
     req->preferred_derp = home_relay_up(n);
     for (i = 0; i < n->neps && i < TS_MAX_SELF_ENDPOINTS; i++)
@@ -541,6 +542,7 @@ static void start_request(ts_node *n) {
         }
         req.hostname = n->hostname;
         req.ephemeral = n->cfg.ephemeral;
+        req.tags = n->cfg.tags;
         if (n->ctl_act == CTL_ACT_LOGOUT) {
             req.logout = 1;
         } else {

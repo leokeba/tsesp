@@ -4,7 +4,7 @@
 // peer by name, so the whole data path can be exercised from a laptop.
 //
 //   build/node_probe [-t seconds] [-n hostname] [-s state.bin] [-u udp_port]
-//                    [-p peer] [-e] [-l] [-U] [-v]
+//                    [-p peer] [-T tag:a,tag:b] [-e] [-l] [-U] [-v]
 //
 // -e registers as ephemeral, -l logs out at the end (erasing the state file),
 // -U prints the interactive login URL (otherwise only that one is pending),
@@ -509,19 +509,20 @@ int main(int argc, char **argv) {
 
     memset(&cfg, 0, sizeof(cfg));
     P.state_path = "node_probe.bin";
-    while ((opt = getopt(argc, argv, "t:n:s:u:p:elUv")) != -1) {
+    while ((opt = getopt(argc, argv, "t:n:s:u:p:T:elUv")) != -1) {
         switch (opt) {
         case 't': seconds = atoi(optarg); break;
         case 'n': hostname = optarg; break;
         case 's': P.state_path = optarg; break;
         case 'u': udp_port = (uint16_t)atoi(optarg); break;
         case 'p': peer = optarg; break;
+        case 'T': cfg.tags = optarg; break;
         case 'e': cfg.ephemeral = 1; break;
         case 'l': logout = 1; break;
         case 'U': P.show_url = 1; break;
         case 'v': P.verbose = 1; break;
         default:
-            fprintf(stderr, "usage: %s [-t s] [-n host] [-s state] [-u port] [-p peer] [-e] [-l] [-U] [-v]\n",
+            fprintf(stderr, "usage: %s [-t s] [-n host] [-s state] [-u port] [-p peer] [-T tag:a,tag:b] [-e] [-l] [-U] [-v]\n",
                     argv[0]);
             return 2;
         }

@@ -8,6 +8,7 @@
 #include "ts_netmap.h"
 
 #define TS_AUTH_URL_MAX 256
+#define TS_TAGS_MAX 96       // "tag:a,tag:b", with its terminator
 #define TS_ERROR_MAX    192
 #define TS_NAME_MAX     64
 
@@ -33,6 +34,7 @@ typedef struct {
     const char    *hostname;
     const char    *auth_key;      // NULL asks for an interactive login URL
     const char    *followup;      // set to the previous AuthURL when re-polling
+    const char    *tags;          // "tag:a,tag:b" to ask for, or NULL
     int            ephemeral;
     int            logout;        // expire this node key now
 } ts_register_req;
@@ -100,6 +102,9 @@ typedef struct {
     // can only use them once they are approved in the admin console.
     const char    *routes[TS_MAX_ADVERTISED_ROUTES];
     int            nroutes;
+    // The tags asked for when registering, "tag:a,tag:b", or NULL: Hostinfo
+    // is sent whole each time.
+    const char    *tags;
 } ts_map_req;
 
 // The JSON body of a map request, honouring req->stream and req->omit_peers.

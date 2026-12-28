@@ -156,6 +156,8 @@ static struct {
     int      block_direct;
     int      stun_answers;
     int      register_calls, map_calls, update_calls, logout_calls;
+    const char *tags;            // what hosts booted from now on ask for
+    char     reg_body[1200], map_body[1200];  // the last requests
     int      approve;           // interactive logins succeed on the next poll
     int      map_broken;        // answer every map request with a 500
     int      map_refusals;
@@ -417,6 +419,7 @@ static void ctl_request(stream_t *s, h2s *r) {
     if (strcmp(r->path, "/machine/register") == 0) {
         char auth[128], follow[128], expiry[40];
         W.register_calls++;
+        snprintf(W.reg_body, sizeof(W.reg_body), "%s", (const char *)r->body);
         if (key_from_body(r, "NodeKey", "nodekey:", key) != 0) {
             ctl_headers(s, r->id, 400, 1);
             r->done = 1;
@@ -495,6 +498,7 @@ static void ctl_request(stream_t *s, h2s *r) {
         const char *p;
         int stream = strstr((const char *)r->body, "\"Stream\":true") != NULL;
         int changed = 0;
+        snprintf(W.map_body, sizeof(W.map_body), "%s", (const char *)r->body);
 
         if (key_from_body(r, "NodeKey", "nodekey:", key) != 0 || (ci = find_cnode(key)) < 0 ||
             !W.nodes[ci].registered || W.map_broken || (W.expired_403 && key_expired(&W.nodes[ci]))) {
@@ -916,6 +920,7 @@ static void host_boot(int i, const char *auth_key, ts_node_limits lim) {
     memset(&h->cfg, 0, sizeof(h->cfg));
     h->cfg.hostname = kNames[i];
     h->cfg.auth_key = auth_key;
+    h->cfg.tags = W.tags;
     h->cfg.control_host = "control.test";
     h->cfg.control_key = W.ctl_pub;
     h->cfg.udp_port = 41641;
@@ -1971,6 +1976,29 @@ int main(void) {
     W.approve = 1;
     ok(run_until(all_running, 30000), "approval at the URL brings it up");
     ok(!W.hosts[1].leaked, "neither the key nor the URL reached the log");
+
+    printf("tags asked for when registering\n");
+    world_reset();
+    W.tags = "tag:sensor,tag:home-2";
+    add_host(NULL, default_limits());
+    ok(run_until(alice_needs_login, 20000), "a login link, with tags");
+    ok(strstr(W.reg_body, "\"RequestTags\":[\"tag:sensor\",\"tag:home-2\"]") != NULL, "the registration asks for both");
+    W.approve = 1;
+    ok(run_until(all_running, 60000), "logged in");
+    ok(strstr(W.map_body, "\"RequestTags\":[\"tag:sensor\",\"tag:home-2\"]") != NULL, "and the map request keeps them");
+    {
+        static const char *const bad[] = {"sensor", "tag:", "tag:1a", "tag:a,", "tag:a,,tag:b", "tag:a b", "tag:a\""};
+        static uint8_t mem[256 * 1024];
+        ts_node_config c = W.hosts[0].cfg;
+        size_t k;
+        c.tags = NULL;
+        ok(ts_node_init(mem, sizeof(mem), &c) != NULL, "no tags");
+        for (k = 0; k < sizeof(bad) / sizeof(bad[0]); k++) {
+            c.tags = bad[k];
+            ok(ts_node_init(mem, sizeof(mem), &c) == NULL, bad[k]);
+        }
+    }
+    W.tags = NULL;
 
     printf("a tailnet that approves its devices\n");
     world_reset();

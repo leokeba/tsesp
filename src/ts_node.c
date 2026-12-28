@@ -190,6 +190,24 @@ void node_take_next_key(ts_node *n) {
 
 // ----------------------------------------------------------------- lifecycle
 
+// "tag:" and a letter, then letters, digits and dashes, comma-separated, as
+// Tailscale's own check has it.
+static int tags_ok(const char *t) {
+    if (strlen(t) >= TS_TAGS_MAX) return 0;
+    while (*t) {
+        size_t len = strcspn(t, ","), i;
+        if (len < 5 || strncmp(t, "tag:", 4) != 0) return 0;
+        for (i = 4; i < len; i++) {
+            char c = t[i];
+            int alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+            if (!alpha && (i == 4 || ((c < '0' || c > '9') && c != '-'))) return 0;
+        }
+        t += len;
+        if (*t == ',' && !*++t) return 0;
+    }
+    return 1;
+}
+
 ts_node *ts_node_init(void *mem, size_t size, const ts_node_config *cfg) {
     ts_node_limits l;
     node_layout o;
@@ -204,6 +222,7 @@ ts_node *ts_node_init(void *mem, size_t size, const ts_node_config *cfg) {
     if (cfg->nroutes < 0 || cfg->nroutes > TS_NODE_MAX_ROUTES) return NULL;
     if (cfg->nwanted < 0 || cfg->nwanted > NODE_MAX_WANTED) return NULL;
     if (cfg->auth_key && strlen(cfg->auth_key) >= NODE_AUTH_KEY_MAX) return NULL;
+    if (cfg->tags && !tags_ok(cfg->tags)) return NULL;
     fill_limits(&l, &cfg->limits);
     if (!limits_ok(&l)) return NULL;
     layout(&l, &o);
@@ -218,6 +237,7 @@ ts_node *ts_node_init(void *mem, size_t size, const ts_node_config *cfg) {
     copy_str(n->hostname, sizeof(n->hostname),
              cfg->hostname && cfg->hostname[0] ? cfg->hostname : "tsesp");
     copy_str(n->auth_key, sizeof(n->auth_key), cfg->auth_key);
+    copy_str(n->tags, sizeof(n->tags), cfg->tags);
     copy_str(n->control_host, sizeof(n->control_host),
              cfg->control_host && cfg->control_host[0] ? cfg->control_host
                                                        : "controlplane.tailscale.com");
@@ -245,6 +265,7 @@ ts_node *ts_node_init(void *mem, size_t size, const ts_node_config *cfg) {
     // Pointers into the caller's strings must not outlive this call.
     n->cfg.hostname = n->hostname;
     n->cfg.auth_key = n->auth_key[0] ? n->auth_key : NULL;
+    n->cfg.tags = n->tags[0] ? n->tags : NULL;
     n->cfg.control_host = n->control_host;
     n->cfg.control_key = n->control_key;
     n->cfg.advertise_routes = NULL;

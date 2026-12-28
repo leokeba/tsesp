@@ -172,7 +172,30 @@ int ts_register_parser_finish(ts_register_parser *p, int http_status) {
     return 0;
 }
 
+// ,"RequestTags":["tag:a","tag:b"] for Hostinfo, from "tag:a,tag:b"; empty
+// for none. Returns -1 when `cap` is too small.
+static int tags_field(char *out, size_t cap, const char *tags) {
+    size_t o;
+    out[0] = '\0';
+    if (!tags || !tags[0]) return 0;
+    o = (size_t)snprintf(out, cap, ",\"RequestTags\":[");
+    while (*tags) {
+        size_t len = strcspn(tags, ",");
+        char one[TS_TAGS_MAX], esc[TS_TAGS_MAX];
+        if (len >= sizeof(one)) return -1;
+        memcpy(one, tags, len);
+        one[len] = '\0';
+        json_escape(esc, sizeof(esc), one);
+        tags += len;
+        if (*tags == ',') tags++;
+        o += (size_t)snprintf(out + o, cap - o, "\"%s\"%s", esc, *tags ? "," : "]");
+        if (o >= cap) return -1;
+    }
+    return 0;
+}
+
 int ts_register_body(const ts_register_req *req, char *body, size_t cap) {
+    char tags[TS_TAGS_MAX * 2];
     char nodekey[65];
     char hostname[96];
     char auth[192];
@@ -198,6 +221,8 @@ int ts_register_body(const ts_register_req *req, char *body, size_t cap) {
         snprintf(followup, sizeof(followup), ",\"Followup\":\"%s\"", esc);
     }
 
+    if (tags_field(tags, sizeof(tags), req->tags) != 0) return -1;
+
     // How control knows this is the same device, and not a new one.
     oldkey[0] = '\0';
     if (req->old_node_pub) {
@@ -214,11 +239,11 @@ int ts_register_body(const ts_register_req *req, char *body, size_t cap) {
                  ",\"NodeKey\":\"nodekey:%s\"%s"
                  ",\"Expiry\":\"%s\""
                  ",\"Hostinfo\":{\"OS\":\"esp32\",\"Hostname\":\"%s\""
-                 ",\"IPNVersion\":\"0.1.0\",\"DeviceModel\":\"ESP32-WROOM-32U\"}"
+                 ",\"IPNVersion\":\"0.1.0\",\"DeviceModel\":\"ESP32-WROOM-32U\"%s}"
                  "%s%s%s}",
                  TS2021_PROTOCOL_VERSION, nodekey, oldkey,
                  req->logout ? "1970-01-01T00:02:03Z" : "0001-01-01T00:00:00Z",
-                 hostname,
+                 hostname, tags,
                  req->ephemeral ? ",\"Ephemeral\":true" : "",
                  auth, followup);
     if (n < 0 || (size_t)n >= cap) return -1;
@@ -232,7 +257,7 @@ static int reg_on_data(void *ctx, const uint8_t *data, size_t len) {
 
 int ts_control_register(ts_control *tc, const ts_register_req *req,
                         ts_register_resp *resp) {
-    char body[768];
+    char body[1024];
     ts_register_parser parser;
     int n, rc, status = 0, prc;
 
@@ -283,6 +308,7 @@ int ts_map_body(const ts_map_req *req, char *body, size_t cap) {
     char endpoints[TS_MAX_SELF_ENDPOINTS * 56 + 24];
     char netinfo[160];
     char routes[TS_MAX_ADVERTISED_ROUTES * 24 + 20];
+    char tags[TS_TAGS_MAX * 2];
     int n, i;
 
     hex32(nodekey, req->node_pub);
@@ -304,6 +330,8 @@ int ts_map_body(const ts_map_req *req, char *body, size_t cap) {
         }
         snprintf(routes + o, sizeof(routes) - o, "]");
     }
+
+    if (tags_field(tags, sizeof(tags), req->tags) != 0) return -1;
 
     netinfo[0] = '\0';
     if (req->preferred_derp > 0) {
@@ -337,10 +365,10 @@ int ts_map_body(const ts_map_req *req, char *body, size_t cap) {
                  ",\"DiscoKey\":\"discokey:%s\""
                  ",\"Hostinfo\":{\"OS\":\"esp32\",\"Hostname\":\"%s\""
                  ",\"IPNVersion\":\"0.1.0\""
-                 ",\"DeviceModel\":\"ESP32-WROOM-32U\"%s%s}"
+                 ",\"DeviceModel\":\"ESP32-WROOM-32U\"%s%s%s}"
                  "%s%s%s}",
                  req->capver > 0 ? req->capver : TS2021_PROTOCOL_VERSION,
-                 nodekey, discokey, hostname, routes, netinfo,
+                 nodekey, discokey, hostname, routes, tags, netinfo,
                  stream ? ",\"Stream\":true" : "",
                  omit_peers ? ",\"OmitPeers\":true" : "",
                  endpoints);

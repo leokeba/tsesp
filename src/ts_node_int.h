@@ -133,6 +133,7 @@ struct ts_node {
     ts_node_limits lim;
     char hostname[TS_NODE_NAME_MAX];
     char auth_key[NODE_AUTH_KEY_MAX];
+    char tags[TS_TAGS_MAX];
     char control_host[NODE_HOST_MAX];
     uint8_t control_key[32];
     char routes[TS_NODE_MAX_ROUTES][NODE_ROUTE_STR];
@@ -185,7 +186,7 @@ struct ts_node {
     uint32_t ctl_time_at;
     ts_node_state reported_state;
     ts_node_error last_error;
-    char     last_error_msg[96];
+    char     last_error_msg[160];
     int      peers_changed;        // TS_NODE_EV_PEERS owed
     int      routes_changed;       // TS_NODE_EV_ROUTES owed
 
