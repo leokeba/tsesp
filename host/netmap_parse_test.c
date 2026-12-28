@@ -81,7 +81,8 @@ static const char kFull[] =
       "\"Expired\":true}]}";
 
 static const char kDelta[] =
-    "{\"PeersChanged\":[{\"ID\":3,\"Endpoints\":[\"198.51.100.3:41641\"]}]}";
+    "{\"PeersChanged\":[{\"ID\":3,\"Hostinfo\":{\"OS\":\"esp32\",\"Hostname\":\"x\"},"
+    "\"Endpoints\":[\"198.51.100.3:41641\"]}]}";
 
 int main(void) {
     static ts_netmap_parser p;
@@ -124,6 +125,7 @@ int main(void) {
            "and their fields are empty rather than stale");
         ok(npeers == 2 && last_peer.id == 3 && last_peer.from_changed && !last_peer.expired,
            "the changed peer still arrives");
+        ok(strcmp(last_peer.os, "esp32") == 0, "with the system it runs");
 
         feed(&p, "{\"Node\":{\"ID\":7,\"KeyExpiry\":\"0001-01-01T00:00:00Z\"}}", pass);
         ok(p.info.has_self && p.info.self_key_expiry == 0, "a key that never expires is 0");

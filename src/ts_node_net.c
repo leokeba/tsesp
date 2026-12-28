@@ -986,6 +986,7 @@ void node_peer_from_netmap(ts_node *n, const ts_peer *pe) {
     p->wanted = (uint8_t)wanted;
     if (!pe->from_changed) p->seen = 1;
     memcpy(p->name, name, sizeof(p->name));
+    memcpy(p->os, pe->os, sizeof(p->os));
     memset(p->addr, 0, 4);
     for (i = 0; i < pe->naddrs; i++) {
         unsigned a, b, c, d, bits;

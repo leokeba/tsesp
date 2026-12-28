@@ -417,6 +417,9 @@ typedef struct {
 typedef struct {
     uint64_t     id;
     char         name[TS_NODE_NAME_MAX];      // short name
+    // What it says it runs, cut to fit: "linux", "windows", "iOS"; every
+    // node of this engine says "esp32". Empty if control did not tell.
+    char         os[12];
     ts_node_ip   addr;
     int          online;
     uint16_t     home_region;

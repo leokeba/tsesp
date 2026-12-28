@@ -159,6 +159,8 @@ static struct {
     int      approve;           // interactive logins succeed on the next poll
     int      map_broken;        // answer every map request with a 500
     int      map_refusals;
+    int      unapproved;        // device approval: keys work, an admin must still say yes
+    int      keyed_calls;       // registrations that brought the auth key
     int      expired_403;       // refuse an expired key's map, or say Expired in it
     int      renews_old;        // says yes to an expired key, and changes nothing
     int      url_for_old;       // offers a login for the expired key itself
@@ -342,7 +344,7 @@ static size_t peer_json(char *o, size_t cap, const cnode *c) {
     return (size_t)snprintf(o, cap,
         "{\"ID\":%d,\"Name\":\"%s.tail-test.ts.net.\",\"Key\":\"nodekey:%s\","
         "%s%s%s\"Addresses\":[\"100.64.0.%d/32\"],\"AllowedIPs\":[\"100.64.0.%d/32\"%s],"
-        "\"Endpoints\":[%s],\"HomeDERP\":%d,%s\"Online\":%s}",
+        "\"Endpoints\":[%s],\"HomeDERP\":%d,%s\"Hostinfo\":{\"OS\":\"esp32\"},\"Online\":%s}",
         c->id, c->host, nk,
         c->has_disco ? "\"DiscoKey\":\"discokey:" : "", c->has_disco ? dk : "",
         c->has_disco ? "\"," : "",
@@ -455,7 +457,12 @@ static void ctl_request(stream_t *s, h2s *r) {
             ctl_headers(s, r->id, 200, 0);
             ctl_data(s, r->id, js, (size_t)n, 1);
         } else if (body_str(r, "AuthKey", auth, sizeof(auth))) {
-            if (strcmp(auth, AUTH_KEY) == 0 && !W.auth_used) {
+            W.keyed_calls++;
+            if (strcmp(auth, AUTH_KEY) == 0 && W.unapproved) {
+                memcpy(W.nodes[ci].node_key, key, 32);
+                ctl_headers(s, r->id, 200, 0);
+                ctl_data(s, r->id, "{\"MachineAuthorized\":false}", 27, 1);
+            } else if (strcmp(auth, AUTH_KEY) == 0 && !W.auth_used) {
                 static const char js[] = "{\"MachineAuthorized\":true,\"Login\":{\"LoginName\":\"t@test\"}}";
                 authorise(ci, key);
                 ctl_headers(s, r->id, 200, 0);
@@ -464,6 +471,9 @@ static void ctl_request(stream_t *s, h2s *r) {
                 ctl_headers(s, r->id, 401, 0);
                 ctl_data(s, r->id, "invalid key", 11, 1);
             }
+        } else if (W.unapproved) {
+            ctl_headers(s, r->id, 200, 0);
+            ctl_data(s, r->id, "{\"MachineAuthorized\":false}", 27, 1);
         } else if ((W.nodes[ci].registered && memcmp(key, W.nodes[ci].node_key, 32) == 0) ||
                    (body_str(r, "Followup", follow, sizeof(follow)) && W.approve)) {
             static const char js[] = "{\"MachineAuthorized\":true}";
@@ -1787,6 +1797,7 @@ int main(void) {
         ts_node_peer_info pi;
         char msg[256], hex[65];
         int ev = W.hosts[0].ev[TS_NODE_EV_PEERS];
+        ok(ts_node_peer_at(W.hosts[0].n, 0, &pi) == 0 && strcmp(pi.os, "esp32") == 0, "what a peer runs");
         ok(ts_node_peer_at(W.hosts[0].n, 0, &pi) == 0 && pi.id == 2 && pi.online &&
            pi.home_region == 7, "bob is online, at relay 7");
         push(1, "{\"PeersChangedPatch\":[{\"NodeID\":2,\"Online\":false,\"DERPRegion\":9}]}");
@@ -1960,6 +1971,25 @@ int main(void) {
     W.approve = 1;
     ok(run_until(all_running, 30000), "approval at the URL brings it up");
     ok(!W.hosts[1].leaked, "neither the key nor the URL reached the log");
+
+    printf("a tailnet that approves its devices\n");
+    world_reset();
+    add_host(AUTH_KEY, default_limits());
+    ok(run_until(all_running, 20000), "alice is in");
+    W.unapproved = 1;
+    W.keyed_calls = 0;
+    add_host(AUTH_KEY, default_limits());
+    run_ms(60000);
+    ok(W.hosts[1].state != TS_NODE_NEEDS_LOGIN && W.hosts[1].ev[TS_NODE_EV_LOGIN_URL] == 0,
+       "bob, not approved yet, asks nobody to log in");
+    ok(status_of(1).last_error == TS_NODE_ERR_AUTH &&
+       strcmp(status_of(1).last_error_msg, "waiting for an admin to approve this device") == 0,
+       "and says what he waits for");
+    ok(W.keyed_calls == 1, "the key, perhaps good for one use, went once");
+    W.unapproved = 0;
+    W.nodes[1].registered = 1;
+    ok(run_until(all_running, 70000), "approved, he is in within a minute or so");
+    ok(status_of(1).last_error == TS_NODE_ERR_NONE, "with nothing left to say");
 
     printf("an identity imported from before the engine\n");
     {

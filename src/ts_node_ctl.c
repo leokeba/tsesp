@@ -426,6 +426,13 @@ static void finish_register(ts_node *n) {
         res = TS_OK;
     } else if (n->req_status == 0 || n->req_status >= 500) {
         res = TS_ERR_TRANSPORT;
+    } else if (prc == 0 && !r->error[0]) {
+        // Device approval: the key was taken, and an admin has to let the
+        // device in. Asked again, more and more slowly, until then; without
+        // the key, which may have been good for one use.
+        n->auth_key_refused = 1;
+        node_set_error(n, TS_NODE_ERR_AUTH, "waiting for an admin to approve this device");
+        res = TS_ERR_AUTH;
     } else {
         // Refused. With an auth key that means the key; the next attempt
         // goes without it, which ends in an interactive login.

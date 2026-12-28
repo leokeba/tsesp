@@ -601,6 +601,8 @@ static void on_value(void *ctx, const char *path, const char *v, size_t len,
         // null in a patch: not part of the change.
         pe->has_online = type == JSON_TRUE || type == JSON_FALSE;
         pe->online = (type == JSON_TRUE);
+    } else if (strcmp(field, "Hostinfo.OS") == 0 && type == JSON_STRING) {
+        set_str(pe->os, TS_OS_STR, v, len);
     } else if (type == JSON_STRING &&
                (strcmp(field, "ComputedName") == 0 ||
                 (strcmp(field, "Name") == 0 && pe->name[0] == '\0'))) {

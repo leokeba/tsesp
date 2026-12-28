@@ -51,6 +51,7 @@ typedef struct {
     uint8_t  last_ts[12];
     int16_t  session;              // index into sessions, or -1
     char     name[TS_NODE_NAME_MAX];   // first DNS label, lower case
+    char     os[TS_OS_STR];
 } node_peer;
 
 // ---------------------------------------------------------------- sessions

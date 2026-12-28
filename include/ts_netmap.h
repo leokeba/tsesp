@@ -25,6 +25,7 @@
 #endif
 #define TS_ADDR_STR 48
 #define TS_NAME_STR 64
+#define TS_OS_STR 12
 
 typedef struct {
     uint32_t net;                       // IPv4, host order, no host bits set
@@ -34,6 +35,7 @@ typedef struct {
 typedef struct {
     uint64_t id;                        // NodeID, stable across updates
     char     name[TS_NAME_STR];
+    char     os[TS_OS_STR];             // Hostinfo.OS: "linux", "iOS", "esp32"
     uint8_t  node_key[32];
     uint8_t  disco_key[32];
     int      has_node_key;

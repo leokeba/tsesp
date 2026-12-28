@@ -613,6 +613,7 @@ int ts_node_peer_at(const ts_node *n, int index, ts_node_peer_info *out) {
         memset(out, 0, sizeof(*out));
         out->id = p->id;
         memcpy(out->name, p->name, sizeof(out->name));
+        memcpy(out->os, p->os, sizeof(out->os));
         if (p->addr[0]) disco_ipv4_mapped(out->addr.b, p->addr);
         out->online = p->online;
         out->home_region = p->home_derp;
